@@ -362,7 +362,7 @@ class CompetitionAdminTests(TestCase):
         round_obj.scramble_sets.create(
             number=2, group=group, scrambles=["F2 U"], extra_scrambles=["B L'"], generator_name="manual",
         )
-        other_round.scramble_sets.create(number=1, generator_name="manual")
+        other_round.scramble_sets.create(number=1, group_label="Group B", scrambles=["R' U"], generator_name="manual")
         public = APIClient()
         details = reverse("competition_info", args=["Club-Draft"])
         first = reverse("round_scrambles", args=["Club-Draft", self.event.name, 1])
@@ -372,15 +372,25 @@ class CompetitionAdminTests(TestCase):
 
         self.competition.is_published = True
         self.competition.save(update_fields=["is_published"])
-        self.assertEqual(public.get(details).json()["scramble_rounds"], [{"event": self.event.name, "round": 1}])
+        self.assertEqual(public.get(details).json()["scramble_rounds"], [{"event": self.event.name, "round": 2}])
+        self.assertEqual(public.get(first).json(), [])
+        group.status = CompetitionGroup.Status.ACTIVE
+        group.save(update_fields=["status"])
+        self.assertEqual(public.get(first).json(), [])
+        group.status = CompetitionGroup.Status.FINISHED
+        group.save(update_fields=["status"])
+        self.assertEqual(public.get(details).json()["scramble_rounds"], [
+            {"event": self.event.name, "round": 1}, {"event": self.event.name, "round": 2},
+        ])
         self.assertEqual(public.get(first).json(), [
-            {"number": 1, "group": None, "group_label": "Group A", "scrambles": ["R U2"], "extra_scrambles": []},
             {
                 "number": 2, "group": {"number": 2, "wave_number": 1, "wave_name": "Morning"},
                 "group_label": "", "scrambles": ["F2 U"], "extra_scrambles": ["B L'"],
             },
         ])
-        self.assertEqual(public.get(second).json(), [])
+        self.assertEqual(public.get(second).json(), [
+            {"number": 1, "group": None, "group_label": "Group B", "scrambles": ["R' U"], "extra_scrambles": []},
+        ])
 
         self.competition.is_published = False
         self.competition.save(update_fields=["is_published"])

@@ -30,6 +30,41 @@ class GeneratedBatchSerializer(serializers.Serializer):
     sets = GeneratedSetSerializer(many=True, allow_empty=False, max_length=8)
 
 
+class ScrambleExportQuerySerializer(serializers.Serializer):
+    group = serializers.IntegerField(min_value=1, required=False)
+    round_id = serializers.IntegerField(min_value=1, required=False)
+
+
+@never_cache
+@api_view(["GET"])
+@permission_classes([IsAuthenticated])
+def group_scramble_export(request, competition_id):
+    competition = get_object_or_404(Competition, pk=competition_id)
+    serializer = ScrambleExportQuerySerializer(data=request.query_params)
+    serializer.is_valid(raise_exception=True)
+    sets = ScrambleSet.objects.with_scrambles().filter(group__wave__competition=competition)
+    if group_id := serializer.validated_data.get("group"):
+        get_object_or_404(CompetitionGroup, pk=group_id, wave__competition=competition)
+        sets = sets.filter(group_id=group_id)
+    if round_id := serializer.validated_data.get("round_id"):
+        sets = sets.filter(competition_round_id=round_id)
+    sets = sets.select_related("group__wave", "competition_round__event").order_by(
+        "group__wave__number", "group__number", "competition_round__event__name", "competition_round__number",
+    )
+    groups = {}
+    for scramble_set in sets:
+        group = scramble_set.group
+        export = groups.setdefault(group.pk, {
+            "number": group.number, "wave_number": group.wave.number, "wave_name": group.wave.name, "sets": [],
+        })
+        round_obj = scramble_set.competition_round
+        export["sets"].append({
+            "event": round_obj.event.name, "round": round_obj.number, "scrambles": scramble_set.scrambles,
+            "extra_scrambles": scramble_set.extra_scrambles,
+        })
+    return Response({"competition_name": competition.name, "groups": list(groups.values())})
+
+
 def missing_sets(competition):
     existing = set(ScrambleSet.objects.filter(group__wave__competition=competition).values_list(
         "group_id", "competition_round_id",

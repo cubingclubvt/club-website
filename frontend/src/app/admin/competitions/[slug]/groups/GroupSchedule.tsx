@@ -1,37 +1,33 @@
 "use client";
 
 import Link from "next/link";
-import { useRef } from "react";
-import { waveLabel, type OfferedRound } from "@/lib/grouping";
-import { field, panel, primary, secondary, type Attendee, type Entry, type GenerationReport, type Group, type ProgressAction, type Wave } from "./groupingTypes";
+import { useState } from "react";
+import { roundLabel, waveLabel, type OfferedRound } from "@/lib/grouping";
+import { panel, primary, secondary, type Attendee, type Entry, type GenerationReport, type Group, type ProgressAction, type Wave } from "./groupingTypes";
 
 const statusLabel = { upcoming: "Upcoming", active: "Running", finished: "Finished" };
 const quietAction = "min-h-9 text-sm font-semibold text-slate-700 underline underline-offset-4 hover:text-slate-950 disabled:opacity-50";
+const scheduleAction = "inline-flex min-h-10 items-center justify-center rounded-sm px-2 py-2 text-xs font-semibold shadow-sm disabled:opacity-60";
+const schedulePrimary = `${scheduleAction} bg-orange-300 hover:bg-admin-button-hover`;
+const scheduleSecondary = `${scheduleAction} border border-slate-300 bg-white hover:bg-slate-100`;
 
 export default function GroupSchedule({ wave, waves, group, rounds, people, personLabel, running, saving, preparing, missingSets,
-    onWave, onGroup, onGenerate, onPrepare, onReview, onStatus, onJudge, slug, generation }: {
+    onWave, onGroup, onGenerate, onPrepare, onReview, onRemoveEntry, onStatus, onJudge, slug, generation }: {
     wave: Wave; waves: Wave[]; group: Group | undefined; rounds: Map<number, OfferedRound>; people: Map<number, Attendee>;
     personLabel: (id: number) => string; running: boolean; saving: boolean; preparing: boolean; missingSets: boolean;
     onWave: (id: number) => void; onGroup: (id: number) => void; onGenerate: () => void; onPrepare: () => void;
-    onReview: (entry: Entry) => void; onStatus: (action: ProgressAction) => void; onJudge: (id: number) => void;
+    onReview: (entry: Entry) => void; onRemoveEntry: (entry: Entry) => void;
+    onStatus: (action: ProgressAction) => void; onJudge: (id: number) => void;
     slug: string;
     generation?: GenerationReport;
 }) {
-    const actions = useRef<HTMLDetailsElement>(null);
-
-    function selectAction(action: () => void) {
-        if (actions.current) {
-            actions.current.open = false;
-            actions.current.querySelector("summary")?.focus();
-        }
-        action();
-    }
-
+    const [removeEntryId, setRemoveEntryId] = useState<number | null>(null);
     const pending = wave.entries.filter(entry => entry.pending);
-    const lockedSolvers = new Set(wave.groups.filter(item => item.status !== "upcoming")
-        .flatMap(item => item.assignments.filter(assignment => assignment.role === "solver").map(assignment => assignment.attendee_id)));
-    const canGenerate = wave.groups.some(item => item.status === "upcoming") || wave.entries.some(entry =>
-        !entry.pending && !lockedSolvers.has(entry.attendee_id) && people.get(entry.attendee_id)?.is_present);
+    const assignedSolvers = new Set(wave.groups.flatMap(item => item.assignments
+        .filter(assignment => assignment.role === "solver" && !assignment.did_not_run).map(assignment => assignment.attendee_id)));
+    const readyToSchedule = wave.entries.filter(entry =>
+        !entry.pending && !assignedSolvers.has(entry.attendee_id) && people.get(entry.attendee_id)?.is_present).length;
+    const canGenerate = wave.groups.some(item => item.status === "upcoming") || readyToSchedule > 0;
     const next = wave.groups.find(item => item.status !== "finished");
     const finishedCount = wave.groups.filter(item => item.status === "finished").length;
     const nextWave = !next && waves.find(item => item.number > wave.number
@@ -45,37 +41,40 @@ export default function GroupSchedule({ wave, waves, group, rounds, people, pers
     const eventIds = [...new Set(solvers.map(solver => solver.round_id))];
     const missingEvents = eventIds.filter(id => !group?.scramble_round_ids.includes(id)).map(id => rounds.get(id)?.event ?? "Event");
     const showEvent = eventIds.length > 1;
+    const onlyRound = eventIds.length === 1 ? rounds.get(eventIds[0]) : undefined;
+    const hasGroups = waves.some(item => item.groups.length > 0);
+    const competitionPath = `/admin/competitions/${encodeURIComponent(slug)}`;
 
     return (
         <section className={panel} aria-label="Group schedule">
-            <div className="flex flex-wrap items-end justify-between gap-3">
-                <label className="grid w-full min-w-0 gap-1 text-sm font-semibold sm:max-w-sm">
+            <div className="flex flex-wrap items-center gap-2">
+                <label className="flex w-full min-w-0 items-center gap-2 text-sm font-semibold sm:w-56">
                     Wave
-                    <select className={field} value={wave.id} onChange={event => onWave(Number(event.target.value))}>
+                    <select className="min-h-11 min-w-0 flex-1 rounded-sm border border-slate-300 bg-white px-3 py-2 text-sm"
+                        value={wave.id} onChange={event => onWave(Number(event.target.value))}>
                         {waves.map(item => <option key={item.id} value={item.id}>{waveLabel(item)}</option>)}
                     </select>
                 </label>
-                {wave.groups.length ? (
-                    <details ref={actions} className="relative">
-                        <summary className="cursor-pointer py-2.5 text-sm font-semibold text-slate-700">Schedule actions</summary>
-                        <div className="absolute left-0 z-10 mt-1 grid w-64 gap-1 rounded-sm border border-slate-200 bg-white p-2 shadow-lg sm:left-auto sm:right-0">
-                            <button type="button" className="rounded-sm px-3 py-2 text-left text-sm hover:bg-slate-100 disabled:opacity-50"
-                                disabled={saving || !canGenerate} onClick={() => selectAction(onGenerate)}>Regenerate upcoming groups</button>
-                            <button type="button" className="rounded-sm px-3 py-2 text-left text-sm hover:bg-slate-100 disabled:opacity-50"
-                                disabled={saving || !missingSets} onClick={() => selectAction(onPrepare)}>
-                                {preparing ? "Generating scrambles…" : "Generate missing scrambles"}
-                            </button>
-                            {group?.status === "upcoming" && next?.id === group.id && solvers.length > 0 &&
-                                <button type="button" className="rounded-sm px-3 py-2 text-left text-sm hover:bg-slate-100 disabled:opacity-50"
-                                    disabled={saving || running} onClick={() => selectAction(() => onStatus("record_finished"))}>
-                                    Record group as already finished
-                                </button>}
-                        </div>
-                    </details>
-                ) : (
-                    <button type="button" className={primary} disabled={saving || !canGenerate} onClick={onGenerate}>Generate groups</button>
-                )}
+                <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-1" role="group" aria-label="Schedule actions">
+                    <button type="button" className={schedulePrimary} disabled={saving || !canGenerate} onClick={onGenerate}>
+                        {wave.groups.length ? "Regenerate upcoming groups" : "Generate groups"}
+                    </button>
+                    {missingSets && <button type="button" className={scheduleSecondary}
+                        disabled={saving} onClick={onPrepare}>
+                        {preparing ? "Generating scrambles…" : "Generate missing scrambles"}
+                    </button>}
+                    {hasGroups && <Link className={scheduleSecondary}
+                        href={`${competitionPath}/groups/slides${group ? `?group=${group.id}` : ""}`}>Group slides</Link>}
+                    {group?.status === "upcoming" && next?.id === group.id && solvers.length > 0 &&
+                        <button type="button" className={scheduleSecondary} disabled={saving || running} onClick={() => onStatus("record_finished")}>
+                            Record as finished
+                        </button>}
+                </div>
             </div>
+
+            {wave.groups.length > 0 && readyToSchedule > 0 && <p className="mt-3 text-sm text-amber-900">
+                {readyToSchedule} {readyToSchedule === 1 ? "solver is" : "solvers are"} ready to schedule. Regenerate upcoming groups to place them.
+            </p>}
 
             {generation && <section aria-label="Grouping bottleneck" className="mt-4 rounded-sm border border-slate-200 bg-white px-3 py-2.5 text-sm">
                 <h2 className="font-bold">{generation.bottleneck === "No bottleneck" ? generation.bottleneck : `Bottleneck · ${generation.bottleneck}`}</h2>
@@ -84,19 +83,35 @@ export default function GroupSchedule({ wave, waves, group, rounds, people, pers
                 {generation.judge_suggestion && <p className="mt-1 font-medium text-slate-800">{generation.judge_suggestion}</p>}
             </section>}
 
-            {pending.length > 0 && <details className="mt-5 rounded-sm border border-amber-200 bg-amber-50 px-3 text-sm">
-                <summary className="cursor-pointer py-2.5 font-semibold text-amber-950">
-                    {pending.length} late {pending.length === 1 ? "entry" : "entries"} to review
-                </summary>
-                <ul className="divide-y divide-amber-200">
-                    {pending.map(entry => <li key={entry.id} className="flex flex-wrap items-center justify-between gap-x-3 border-t border-amber-200 py-1.5">
-                        <span className="min-w-0 break-words">
-                            <strong>{personLabel(entry.attendee_id)}</strong> · {rounds.get(entry.round_id)?.event}
-                        </span>
-                        <button type="button" className={quietAction} onClick={() => onReview(entry)}>Review entry</button>
-                    </li>)}
+            {pending.length > 0 && <section aria-label="Late entries" className="mt-5 overflow-hidden rounded-sm border border-slate-200 bg-white text-sm">
+                <header className="flex items-center justify-between gap-2 border-b border-slate-200 bg-slate-100 px-3 py-2.5">
+                    <h2 className="font-bold">Late entries</h2>
+                    <span className="text-xs font-semibold text-amber-900">{pending.length} pending</span>
+                </header>
+                <ul className="max-h-64 divide-y divide-slate-200 overflow-y-auto px-3">
+                    {pending.map(entry => {
+                        const round = rounds.get(entry.round_id);
+                        const name = personLabel(entry.attendee_id);
+                        return <li key={entry.id} className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 py-2">
+                            <div className="min-w-0 break-words">
+                                <p className="font-semibold">{name}</p>
+                                {round && <p className="text-xs text-slate-600">{roundLabel(round)}</p>}
+                            </div>
+                            {removeEntryId === entry.id ? <div className="flex flex-wrap items-center gap-2">
+                                <span className="text-xs text-slate-700">Remove this entry?</span>
+                                <button type="button" className={scheduleSecondary} disabled={saving} onClick={() => setRemoveEntryId(null)}>Cancel</button>
+                                <button type="button" className={`${scheduleAction} bg-red-700 text-white hover:bg-red-800`} disabled={saving}
+                                    onClick={() => { setRemoveEntryId(null); onRemoveEntry(entry); }}>Confirm removal</button>
+                            </div> : <div className="flex flex-wrap items-center gap-2">
+                                <button type="button" className={scheduleSecondary} disabled={saving} aria-label={`Review entry for ${name}`}
+                                    onClick={() => onReview(entry)}>Review entry</button>
+                                <button type="button" className="min-h-9 px-2 text-xs font-semibold text-red-700 underline underline-offset-4 disabled:opacity-60"
+                                    disabled={saving} aria-label={`Remove entry for ${name}`} onClick={() => setRemoveEntryId(entry.id)}>Remove</button>
+                            </div>}
+                        </li>;
+                    })}
                 </ul>
-            </details>}
+            </section>}
 
             {!group && <p className="mt-5 border-t border-slate-200 pt-4 text-sm text-slate-700">
                 {canGenerate ? "This wave is ready to group." : "Check in competitors for this wave to generate groups."}
@@ -127,14 +142,16 @@ export default function GroupSchedule({ wave, waves, group, rounds, people, pers
                         <h2 className="text-xl font-bold">Group {group.number}</h2>
                         <p className="mt-0.5 text-sm text-slate-600">
                             {statusLabel[group.status]}
-                            {!showEvent && eventIds[0] !== undefined && ` · ${rounds.get(eventIds[0])?.event ?? "Event"}`}
+                            {onlyRound && ` · ${roundLabel(onlyRound)}`}
                         </p>
                     </div>
                     <div className="flex flex-wrap items-center gap-3">
                         {eventIds.length > 0 && <Link className={quietAction + " inline-flex items-center"}
-                            href={`/admin/competitions/${encodeURIComponent(slug)}/scrambles?from=groups&group=${group.id}`}>View scrambles</Link>}
-                        {group.status === "upcoming" && next?.id === group.id && <button type="button" className={primary}
-                            disabled={saving || running || !!group.problem} onClick={() => onStatus("active")}>Start group</button>}
+                            href={`${competitionPath}/scrambles?from=groups&group=${group.id}`}>View scrambles</Link>}
+                        {group.status === "upcoming" && <button type="button" className={next?.id === group.id ? primary : secondary}
+                            disabled={saving || running || !!group.problem} onClick={() => onStatus("active")}>
+                            {next?.id === group.id ? "Start group" : "Start out of order"}
+                        </button>}
                         {group.status === "active" && <button type="button" className={primary} disabled={saving}
                             onClick={() => onStatus("finished")}>Finish group</button>}
                     </div>
@@ -143,9 +160,6 @@ export default function GroupSchedule({ wave, waves, group, rounds, people, pers
                 {group.problem && <p className="mt-3 rounded-sm bg-red-50 px-3 py-2 text-sm text-red-800">{group.problem}</p>}
                 {!group.problem && missingEvents.length > 0 && <p className="mt-3 flex flex-wrap items-center gap-x-3 text-sm text-amber-900">
                     <span>Missing scrambles for {missingEvents.join(", ")}.</span>
-                    {group.status === "upcoming" && <button type="button" className={quietAction} disabled={saving} onClick={onPrepare}>
-                        {preparing ? "Generating…" : "Generate missing scrambles"}
-                    </button>}
                 </p>}
 
                 <div className="mt-5 grid gap-6 lg:grid-cols-[minmax(0,1.7fr)_minmax(0,1fr)]">
@@ -160,7 +174,9 @@ export default function GroupSchedule({ wave, waves, group, rounds, people, pers
                             <tbody className="divide-y divide-slate-200">
                                 {solvers.map(solver => <tr key={solver.attendee_id}>
                                     <td className="py-2 pr-3 tabular-nums">{solver.station ?? "–"}</td>
-                                    <td className="break-words py-2 pr-3 font-medium">{personLabel(solver.attendee_id)}</td>
+                                    <td className="break-words py-2 pr-3 font-medium">{personLabel(solver.attendee_id)}
+                                        {solver.did_not_run && <span className="ml-2 text-xs text-amber-800">Did not run</span>}
+                                    </td>
                                     {showEvent && <td className="break-words py-2 text-slate-700">{rounds.get(solver.round_id)?.event}</td>}
                                 </tr>)}
                             </tbody>

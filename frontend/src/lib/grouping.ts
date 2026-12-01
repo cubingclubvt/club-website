@@ -6,7 +6,7 @@ export function waveLabel(wave: { number: number; name: string }) {
     return wave.name ? `Wave ${wave.number} · ${wave.name}` : `Wave ${wave.number}`;
 }
 
-export function roundLabel(round: OfferedRound) {
+export function roundLabel(round: Pick<OfferedRound, "event" | "number">) {
     return `${round.event} · Round ${round.number}`;
 }
 

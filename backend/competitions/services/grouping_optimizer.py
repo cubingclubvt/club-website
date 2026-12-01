@@ -104,7 +104,7 @@ def build_group_model(entries_by_round, judge_pool, people_by_round, judges_per_
     return GroupModel(model, used, sizes, at_station, judging, scrambling, covers, event_flags)
 
 
-def optimize_groups(wave, entries, staffing, required_rounds, historical, incumbent, *, allow_settings_change):
+def optimize_groups(wave, entries, staffing, required_rounds, historical, incumbent, *, allow_station_change, allow_judge_change):
     if not entries:
         if required_rounds:
             raise GroupingConflict("Detach scramble sets from empty upcoming groups before regenerating.")
@@ -238,13 +238,13 @@ def optimize_groups(wave, entries, staffing, required_rounds, historical, incumb
         event_names = {entry.competition_round_id: entry.competition_round.event.name for entry in entries}
         report.update(suggest_smaller_schedule(
             wave.station_count, staffing, entries_by_round, judge_pool, people_by_round, event_names, required_rounds, count,
-            allow_settings_change=allow_settings_change,
+            allow_station_change=allow_station_change, allow_judge_change=allow_judge_change,
         ))
     return plan, report
 
 
 def suggest_smaller_schedule(stations, staffing, entries_by_round, judge_pool, people_by_round, event_names, required_rounds,
-                             count, *, allow_settings_change):
+                             count, *, allow_station_change, allow_judge_change):
     slots = count - 1
     if max(required_rounds, default=-1) >= slots:
         return {"suggestion": "Fewer groups would require changing the linked scramble sets."}
@@ -260,7 +260,7 @@ def suggest_smaller_schedule(stations, staffing, entries_by_round, judge_pool, p
 
     def changes():
         extra_station_size = stations + 1
-        if allow_settings_change and stations < entry_count and needed_size <= extra_station_size:
+        if allow_station_change and stations < entry_count and needed_size <= extra_station_size:
             if extra_station_size + staffing.judge_count(extra_station_size) + target <= present:
                 yield "Add one station", extra_station_size, judge_pool, people_by_round
         if needed_size <= stations and people_needed <= present + 1:
@@ -295,7 +295,7 @@ def suggest_smaller_schedule(stations, staffing, entries_by_round, judge_pool, p
 
     suggestions = {}
     uncertain = False
-    if allow_settings_change and judge_pool and needed_size <= stations:
+    if allow_judge_change and judge_pool and needed_size <= stations:
         judge_deadline = min(deadline, monotonic() + 0.8)
         highest_smaller_count = min(staffing.judge_count(needed_size) - 1, present - needed_size - target)
         for fixed_judges in range(highest_smaller_count, 0, -1):

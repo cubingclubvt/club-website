@@ -16,7 +16,7 @@ from rest_framework.response import Response
 
 from .grouping_serializers import (
     ApproveEntrySerializer, AttendanceStatusSerializer, AttendeeSerializer, CheckInStatusSerializer, EditAttendeeSerializer,
-    GroupStatusSerializer, JudgeSerializer, PublicCheckInSerializer, RecordIdSerializer,
+    FinishGroupSerializer, GroupStatusSerializer, JudgeSerializer, PublicCheckInSerializer, RecordIdSerializer,
     ScramblerApprovalSerializer, ShareQrSerializer, WaveSettingsSerializer, WaveVersionSerializer,
 )
 from .models import (
@@ -78,7 +78,8 @@ def grouping_state(competition):
                 "scramble_round_ids": [item.competition_round_id for item in group.scramble_sets.all()],
                 "assignments": [
                     {"attendee_id": item.attendee_id, "round_id": item.round_id, "role": item.role,
-                     "station": item.station, **({"round_ids": item.scramble_round_ids} if item.role == Role.SCRAMBLER else {})}
+                     "station": item.station, **({"round_ids": item.scramble_round_ids} if item.role == Role.SCRAMBLER else {}),
+                     **({"did_not_run": item.did_not_run} if item.role == Role.SOLVER else {})}
                     for item in assignments
                 ],
             })
@@ -159,10 +160,21 @@ def competition_check_in(request, token):
                 if competition.is_finished:
                     raise GroupingConflict("Check-in is closed for this competition.")
                 attendee = add_attendee(competition, data)
-            pending = list(attendee.wave_entries.filter(is_pending=True).values_list("wave__number", flat=True))
+            entries = [
+                {
+                    "wave": {"id": entry.wave_id, "number": entry.wave.number, "name": entry.wave.name},
+                    "round": round_data(entry.competition_round),
+                    "pending": entry.is_pending,
+                }
+                for entry in attendee.wave_entries.select_related("wave", "competition_round__event").order_by("wave__number")
+            ]
     except GroupingConflict as error:
         return Response({"detail": str(error)}, status=status.HTTP_409_CONFLICT)
-    return Response({"name": attendee.display_name, "pending_waves": sorted(pending)}, status=status.HTTP_201_CREATED)
+    return Response({
+        "name": attendee.display_name,
+        "pending_waves": [entry["wave"]["number"] for entry in entries if entry["pending"]],
+        "entries": entries,
+    }, status=status.HTTP_201_CREATED)
 
 
 def check_version(wave, version):
@@ -185,29 +197,36 @@ def save_wave(competition, data):
         raise ValidationError({"round_ids": "Choose one scored round per event in a wave."})
     if wave is None:
         wave = competition.waves.create(**data)
-    else:
-        if version is None:
-            raise ValidationError({"version": "Reload the wave before editing it."})
-        check_version(wave, version)
-        if wave.entries.exclude(competition_round_id__in=round_ids).exists():
-            raise GroupingConflict("Remove entries for a round before taking it out of the wave.")
-        settings_changed = (
-            any(data[field] != getattr(wave, field) for field in (
-                "number", "station_count", "scramblers_per_group", "judges_per_group",
-            ))
-            or round_ids != old_round_ids
-        )
-        if settings_changed and wave.groups.exclude(status=GroupStatus.UPCOMING).exists():
-            raise GroupingConflict("The wave's number, rounds and staffing settings are locked after a group starts.")
-        if ScrambleSet.objects.filter(group__wave=wave).exclude(competition_round_id__in=round_ids).exists():
-            raise GroupingConflict("Detach the linked scramble sets before removing that round from the wave.")
-        name_changed = wave.name != data["name"]
-        for field, value in data.items():
+        wave.allowed_rounds.set(round_ids)
+        return
+
+    if version is None:
+        raise ValidationError({"version": "Reload the wave before editing it."})
+    check_version(wave, version)
+    if wave.entries.exclude(competition_round_id__in=round_ids).exists():
+        raise GroupingConflict("Remove entries for a round before taking it out of the wave.")
+    rounds_changed = round_ids != old_round_ids
+    fields_changed = {field: value for field, value in data.items() if value != getattr(wave, field)}
+    stations_changed = "station_count" in fields_changed
+    statuses = set(wave.groups.values_list("status", flat=True))
+    if (rounds_changed or fields_changed.keys() & {"number", "scramblers_per_group", "judges_per_group"}) and (
+        statuses - {GroupStatus.UPCOMING}
+    ):
+        raise GroupingConflict("The wave's number, rounds, judges and scramblers are locked after a group starts.")
+    if stations_changed and GroupStatus.ACTIVE in statuses:
+        raise GroupingConflict("Finish the running group in this wave before changing its station count.")
+    if rounds_changed and ScrambleSet.objects.filter(group__wave=wave).exclude(competition_round_id__in=round_ids).exists():
+        raise GroupingConflict("Detach the linked scramble sets before removing that round from the wave.")
+    if fields_changed:
+        for field, value in fields_changed.items():
             setattr(wave, field, value)
-        wave.save(update_fields=list(data))
-        if settings_changed or name_changed:
-            bump_schedule(wave)
-    wave.allowed_rounds.set(round_ids)
+        wave.save(update_fields=list(fields_changed))
+    if rounds_changed:
+        wave.allowed_rounds.set(round_ids)
+    if stations_changed and GroupStatus.UPCOMING in statuses:
+        return generate_schedule(wave)
+    if fields_changed or rounds_changed:
+        bump_schedule(wave)
 
 
 def available_group_slots(wave):
@@ -287,24 +306,39 @@ def update_group(competition, action, data):
     elif group.status == GroupStatus.UPCOMING and (action == "record_finished" or data["status"] == GroupStatus.ACTIVE):
         if CompetitionGroup.objects.filter(wave__competition=competition, status=GroupStatus.ACTIVE).exists():
             raise GroupingConflict("Finish the running group before starting another one.")
-        if wave.groups.filter(number__lt=group.number).exclude(status=GroupStatus.FINISHED).exists():
-            raise GroupingConflict("Run the earlier groups in this wave first.")
+        if not data.get("allow_out_of_order") and wave.groups.filter(number__lt=group.number, status=GroupStatus.UPCOMING).exists():
+            raise GroupingConflict("An earlier group is still upcoming. Confirm before starting out of order." if action == "group_status"
+                                   else "Run the earlier groups in this wave first.")
         if action == "record_finished":
             if not group.assignments.filter(role=Role.SOLVER).exists():
                 raise GroupingConflict("A group without solvers cannot be recorded as finished.")
-            group.status = GroupStatus.FINISHED
+            finish_group(group, data.get("no_show_ids"))
         else:
+            if data.get("no_show_ids"):
+                raise ValidationError({"no_show_ids": "Mark no-shows when finishing the group."})
             problem = group_problem(wave, group_assignments(group), Staffing(wave))
             if problem is not None:
                 raise GroupingConflict(problem)
             group.status = GroupStatus.ACTIVE
-        group.save(update_fields=["status"])
+            group.save(update_fields=["status"])
     elif action == "group_status" and data["status"] == GroupStatus.FINISHED and group.status == GroupStatus.ACTIVE:
-        group.status = GroupStatus.FINISHED
-        group.save(update_fields=["status"])
+        finish_group(group, data.get("no_show_ids"))
     else:
         raise GroupingConflict("That group can no longer change to this status.")
     bump_schedule(wave)
+
+
+def finish_group(group, no_show_ids):
+    solvers = group.assignments.filter(role=Role.SOLVER)
+    if no_show_ids is None:
+        solvers.filter(attendee__is_present=False).update(did_not_run=True)
+    elif no_show_ids:
+        assignments = solvers.filter(attendee_id__in=no_show_ids)
+        if assignments.count() != len(set(no_show_ids)):
+            raise ValidationError({"no_show_ids": "Choose solvers assigned to this group."})
+        assignments.update(did_not_run=True)
+    group.status = GroupStatus.FINISHED
+    group.save(update_fields=["status"])
 
 
 def update_attendee(competition, action, data):
@@ -324,21 +358,26 @@ def update_attendee(competition, action, data):
         attendee.save(update_fields=["is_present"])
     else:
         selections = select_entries(competition, data["entries"])
+        remove_ids = set(data["remove_entry_ids"])
+        removals = list(attendee.wave_entries.filter(pk__in=remove_ids).select_related("wave"))
+        if len(removals) != len(remove_ids):
+            raise GroupingConflict("This attendee's entries changed. Reopen the editor and try again.")
         if selections:
-            existing = attendee.wave_entries.all()
+            existing = attendee.wave_entries.exclude(pk__in=remove_ids)
             if existing.filter(wave__in=[wave for wave, _ in selections]).exists():
                 raise GroupingConflict("This person already has an entry in one of the selected waves.")
             if existing.filter(competition_round_id__in=[round_id for _, round_id in selections]).exists():
                 raise GroupingConflict("This person is already entered in one of the selected rounds.")
+        for entry in removals:
+            remove_entry(entry)
         attendee.display_name = data["name"]
         attendee.save(update_fields=["display_name"])
         write_entries(attendee, selections)
 
 
-def remove_entry(competition, entry_id):
-    entry = get_object_or_404(WaveEntry.objects.select_related("wave"), pk=entry_id, wave__competition=competition)
+def remove_entry(entry):
     assignments = entry.attendee.group_assignments.filter(
-        group__wave=entry.wave, role=Role.SOLVER, competition_round_id=entry.competition_round_id,
+        group__wave=entry.wave, role=Role.SOLVER, competition_round_id=entry.competition_round_id, did_not_run=False,
     )
     if assignments.exclude(group__status=GroupStatus.UPCOMING).exists():
         raise GroupingConflict("This entry has a running or finished group and is kept for the schedule history.")
@@ -366,7 +405,7 @@ def update_approvals(competition, data):
 
 COMMANDS = {
     "save_wave": WaveSettingsSerializer, "remove_wave": RecordIdSerializer, "generate": WaveVersionSerializer,
-    "group_status": GroupStatusSerializer, "record_finished": WaveVersionSerializer,
+    "group_status": GroupStatusSerializer, "record_finished": FinishGroupSerializer,
     "judge": JudgeSerializer, "approve_entry": ApproveEntrySerializer,
     "approve_rebalance": WaveVersionSerializer,
     "reject_entry": RecordIdSerializer, "remove_entry": RecordIdSerializer,
@@ -378,7 +417,7 @@ COMMANDS = {
 
 def change_grouping(competition, action, data):
     if action == "save_wave":
-        save_wave(competition, data)
+        return save_wave(competition, data)
     elif action == "remove_wave":
         wave = get_object_or_404(competition.waves, pk=data["id"])
         if wave.groups.exists() or wave.entries.exists():
@@ -395,7 +434,7 @@ def change_grouping(competition, action, data):
     elif action == "reject_entry":
         get_object_or_404(WaveEntry, pk=data["id"], wave__competition=competition, is_pending=True).delete()
     elif action == "remove_entry":
-        remove_entry(competition, data["id"])
+        remove_entry(get_object_or_404(WaveEntry.objects.select_related("wave"), pk=data["id"], wave__competition=competition))
     elif action == "add_attendee":
         add_attendee(competition, data)
     elif action in ("attendance", "remove_attendee", "edit_attendee"):

@@ -2,9 +2,13 @@
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import CheckInWaveFields from "@/components/CheckInWaveFields";
-import { checkInPath, type CheckInEntry, type CheckInWave } from "@/lib/grouping";
+import { checkInPath, roundLabel, waveLabel, type CheckInEntry, type CheckInWave, type OfferedRound } from "@/lib/grouping";
 
-type Receipt = { name: string; pending_waves: number[] };
+type Receipt = {
+    name: string;
+    pending_waves: number[];
+    entries?: { wave: Pick<CheckInWave, "id" | "number" | "name">; round: OfferedRound; pending: boolean }[];
+};
 
 function submissionKey() {
     const bytes = crypto.getRandomValues(new Uint8Array(16));
@@ -69,7 +73,19 @@ export default function CheckInForm({ token, waves }: { token: string; waves: Ch
     if (receipt) return (
         <section className="rounded-md bg-slate-50 p-5 text-slate-900" role="status">
             <h2 className="text-lg font-bold">Checked in as {receipt.name}</h2>
-            {receipt.pending_waves.length > 0 && (
+            {receipt.entries && receipt.entries.length > 0 ? (
+                <ul className="mt-3 divide-y divide-slate-200 border-t border-slate-200">
+                    {receipt.entries.map(entry => <li key={entry.wave.id} className="flex flex-wrap items-start justify-between gap-x-4 gap-y-1 py-2 text-sm">
+                        <div>
+                            <p className="font-semibold">{roundLabel(entry.round)}</p>
+                            <p className="text-xs text-slate-600">{waveLabel(entry.wave)}</p>
+                        </div>
+                        <span className={entry.pending ? "text-amber-800" : "text-emerald-800"}>
+                            {entry.pending ? "Pending admin approval" : "Confirmed"}
+                        </span>
+                    </li>)}
+                </ul>
+            ) : receipt.pending_waves.length > 0 && (
                 <p className="mt-2 text-sm">
                     {receipt.pending_waves.length === 1 ? "Wave" : "Waves"} {receipt.pending_waves.join(", ")} pending admin approval.
                 </p>

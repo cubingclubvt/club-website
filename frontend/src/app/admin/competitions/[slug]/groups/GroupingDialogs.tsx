@@ -3,11 +3,11 @@
 import Image from "next/image";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import CheckInWaveFields from "@/components/CheckInWaveFields";
-import { ApiError, apiBodyFetch, apiFetch } from "@/lib/api";
-import { checkInPath, roundLabel, waveLabel, type CheckInWave } from "@/lib/grouping";
+import { ApiError, apiBodyFetch } from "@/lib/api";
+import { checkInPath, roundLabel, waveLabel, type CheckInEntry } from "@/lib/grouping";
 import AdminEditDialog from "../../../_components/AdminEditDialog";
 import { adminRequestError, fieldErrorMessage } from "../../../_components/formErrors";
-import { field, rosterLabels, secondary, type Attendee, type Entry, type Group, type GroupingCommand, type GroupingData, type PlacementResponse, type ProgressAction, type Wave } from "./groupingTypes";
+import { field, rosterLabels, secondary, type Attendee, type Entry, type Group, type GroupingCommand, type GroupingData, type ProgressAction, type Wave } from "./groupingTypes";
 
 type DialogProps = { close: () => void; change: GroupingCommand; saving: boolean; error: string };
 
@@ -30,34 +30,57 @@ export function ConfirmGroupingChange({ title, description, label, notice, actio
     );
 }
 
-export function ConfirmGroupProgress({ group, wave, progress, ...dialogProps }: DialogProps & {
-    group: Group; wave: Wave; progress: ProgressAction;
+export function ConfirmGroupProgress({ group, wave, progress, people, personLabel, ...dialogProps }: DialogProps & {
+    group: Group; wave: Wave; progress: ProgressAction; people: Map<number, Attendee>; personLabel: (id: number) => string;
 }) {
     const starting = progress === "active";
     const recordFinished = progress === "record_finished";
-    const label = starting ? "Start group" : recordFinished ? "Record as finished" : "Finish group";
+    const earlier = starting ? wave.groups.filter(item => item.number < group.number && item.status === "upcoming") : [];
+    const outOfOrder = earlier.length > 0;
+    const label = starting ? (outOfOrder ? "Start out of order" : "Start group") : recordFinished ? "Record as finished" : "Finish group";
     const action = recordFinished ? { action: progress } : { action: "group_status", status: progress };
+    const solvers = group.assignments.filter(item => item.role === "solver").sort((a, b) => (a.station ?? 0) - (b.station ?? 0));
+    const [noShows, setNoShows] = useState(() => solvers.filter(item => people.get(item.attendee_id)?.is_present === false)
+        .map(item => item.attendee_id));
     return <ConfirmGroupingChange {...dialogProps}
         title={`${label}?`} description={`${waveLabel(wave)} · Group ${group.number}`}
         label={label} notice={`Group ${group.number} ${starting ? "started" : "finished"}.`}
-        action={{ ...action, id: group.id, version: wave.version }} destructive={false}>
+        action={{ ...action, id: group.id, version: wave.version,
+            ...(starting ? { allow_out_of_order: outOfOrder } : { no_show_ids: noShows }) }} destructive={false}>
+        {outOfOrder && <p className="mb-3 rounded-sm bg-amber-50 p-3 text-sm text-amber-950">
+            {earlier.length === 1 ? "Group" : "Groups"} {earlier.map(item => item.number).join(", ")} will stay upcoming.
+        </p>}
         <p className="text-sm">{starting ? "Start when the solvers and staff are ready. The schedule will lock this group’s assignments."
-            : "Continue once everyone in this group has finished. These solvers will be kept out of regenerated groups for this wave."}</p>
+            : "Select anyone who did not compete. They can be scheduled again once they’re marked present."}</p>
+        {!starting && <fieldset className="mt-3 grid max-h-52 gap-1 overflow-y-auto">
+            <legend className="mb-1 text-sm font-semibold">Did not run</legend>
+            {solvers.map(solver => <label key={solver.attendee_id} className="flex min-h-8 items-center gap-2 break-words text-sm">
+                <input type="checkbox" checked={noShows.includes(solver.attendee_id)} onChange={event => {
+                    const checked = event.target.checked;
+                    setNoShows(previous => checked ? [...previous, solver.attendee_id] : previous.filter(id => id !== solver.attendee_id));
+                }} />
+                {personLabel(solver.attendee_id)}
+                {people.get(solver.attendee_id)?.is_present === false && <span className="text-slate-500">(away)</span>}
+            </label>)}
+        </fieldset>}
     </ConfirmGroupingChange>;
 }
 
 export function WaveEditor({ data, wave, close, change, saving, error }: DialogProps & { data: GroupingData; wave?: Wave }) {
     const [name, setName] = useState(wave?.name ?? "");
     const [number, setNumber] = useState(String(wave?.number ?? Math.max(0, ...data.waves.map(item => item.number)) + 1));
-    const [stations, setStations] = useState(String(wave?.station_count ?? 4));
+    const [stations, setStations] = useState(String(wave?.station_count ?? data.waves.at(-1)?.station_count ?? 4));
     const [scramblers, setScramblers] = useState(String(wave?.scramblers_per_group ?? 1));
     const [judgeMode, setJudgeMode] = useState(wave?.judges_per_group == null ? "auto" : "fixed");
     const [judges, setJudges] = useState(String(wave?.judges_per_group ?? 1));
     const [rounds, setRounds] = useState(wave?.round_ids ?? []);
     const locked = wave?.groups.some(group => group.status !== "upcoming") ?? false;
+    const waveRunning = wave?.groups.some(group => group.status === "active") ?? false;
+    const rebuildUpcoming = !!wave && Number(stations) !== wave.station_count && wave.groups.some(group => group.status === "upcoming");
     const events = [...new Map(data.rounds.map(round => [round.event_id, round.event]))];
     const roundById = new Map(data.rounds.map(round => [round.id, round]));
-    const selectedEvents = new Set(rounds.map(id => roundById.get(id)?.event_id));
+    const selectedByEvent = new Map(data.rounds.filter(round => rounds.includes(round.id))
+        .map(round => [round.event_id, round]));
 
     function selectRound(eventId: number, roundId?: number) {
         const others = rounds.filter(id => roundById.get(id)?.event_id !== eventId);
@@ -71,7 +94,7 @@ export function WaveEditor({ data, wave, close, change, saving, error }: DialogP
             .filter(round => round?.event_id === eventId);
         const used = Math.max(0, ...earlier.map(round => round?.number ?? 0));
         const choices = data.rounds.filter(round => round.event_id === eventId);
-        return (choices.find(round => round.number > used) ?? choices.at(-1))?.id;
+        return choices.find(round => round.number > used) ?? choices.at(-1);
     }
     return (
         <AdminEditDialog title={wave ? "Edit wave" : "Add wave"} onClose={close} size="medium" saving={saving} error={error}
@@ -88,22 +111,26 @@ export function WaveEditor({ data, wave, close, change, saving, error }: DialogP
                 <label className="grid gap-1 text-sm">Wave name <span className="text-xs text-slate-500">Optional</span>
                     <input className={field} value={name} maxLength={255} onChange={event => setName(event.target.value)} />
                 </label>
-                <fieldset disabled={locked} className="grid gap-4">
+                <div className="grid gap-4">
                     <div className="grid gap-3 sm:grid-cols-3">
                         <label className="grid gap-1 text-sm">Wave number
-                            <input className={field} type="number" min={1} max={32767} value={number} required onChange={event => setNumber(event.target.value)} />
+                            <input className={field} type="number" min={1} max={32767} value={number} required disabled={locked} onChange={event => setNumber(event.target.value)} />
                         </label>
                         <label className="grid gap-1 text-sm">Stations
-                            <input className={field} type="number" min={1} max={100} value={stations} required onChange={event => setStations(event.target.value)} />
+                            <input className={field} type="number" min={1} max={100} value={stations} required disabled={waveRunning} onChange={event => setStations(event.target.value)} />
                         </label>
                         <label className="grid gap-1 text-sm">Target scramblers / group
-                            <input className={field} type="number" min={0} max={50} value={scramblers} required onChange={event => setScramblers(event.target.value)} />
+                            <input className={field} type="number" min={0} max={50} value={scramblers} required disabled={locked} onChange={event => setScramblers(event.target.value)} />
                         </label>
                     </div>
                     {rounds.length > 1 && Number(scramblers) > 0 && <p className="text-sm text-slate-600">
                         An approved scrambler can cover more than one event. The scheduler can assign extra scramblers when that helps run fewer groups.
                     </p>}
-                    <div className={`grid gap-3 ${judgeMode === "fixed" ? "sm:grid-cols-2" : ""}`}>
+                    {waveRunning && <p className="text-sm text-slate-600">Finish the running group to change stations.</p>}
+                    {!waveRunning && rebuildUpcoming && <p className="rounded-sm bg-amber-50 p-3 text-sm text-amber-950">
+                        Saving the new station count will regenerate upcoming groups.
+                    </p>}
+                    <fieldset disabled={locked} className={`grid gap-3 ${judgeMode === "fixed" ? "sm:grid-cols-2" : ""}`}>
                         <label className="grid gap-1 text-sm">Judges per group
                             <select className={field} value={judgeMode} onChange={event => setJudgeMode(event.target.value)}>
                                 <option value="auto">Same number as solvers</option>
@@ -114,20 +141,22 @@ export function WaveEditor({ data, wave, close, change, saving, error }: DialogP
                             <input className={field} type="number" min={0} max={100} required value={judges}
                                 onChange={event => setJudges(event.target.value)} />
                         </label>}
-                    </div>
-                    <fieldset className="grid min-w-0 gap-1">
+                    </fieldset>
+                    <fieldset disabled={locked} className="grid min-w-0 gap-1">
                         <legend className="mb-2 text-sm font-semibold">Events</legend>
                         <div className="grid max-h-52 gap-x-3 overflow-y-auto sm:grid-cols-2">
-                            {events.map(([eventId, eventName]) => (
-                                <label key={eventId} className="flex min-h-9 items-center gap-2 text-sm">
-                                    <input type="checkbox" checked={selectedEvents.has(eventId)}
-                                        onChange={event => selectRound(eventId, event.target.checked ? defaultRound(eventId) : undefined)} />
-                                    {eventName}
-                                </label>
-                            ))}
+                            {events.map(([eventId, eventName]) => {
+                                const selected = selectedByEvent.get(eventId);
+                                const round = selected ?? defaultRound(eventId);
+                                return <label key={eventId} className="flex min-h-9 items-center gap-2 text-sm">
+                                    <input type="checkbox" checked={!!selected}
+                                        onChange={event => selectRound(eventId, event.target.checked ? round?.id : undefined)} />
+                                    {round ? roundLabel(round) : eventName}
+                                </label>;
+                            })}
                         </div>
                     </fieldset>
-                    {events.some(([eventId]) => selectedEvents.has(eventId)
+                    {events.some(([eventId]) => selectedByEvent.has(eventId)
                         && data.rounds.filter(round => round.event_id === eventId).length > 1) && (
                         <details>
                             <summary className="text-sm font-semibold text-slate-700">Scored round settings</summary>
@@ -135,9 +164,10 @@ export function WaveEditor({ data, wave, close, change, saving, error }: DialogP
                             <div className="mt-3 grid gap-3 sm:grid-cols-2">
                                 {events.flatMap(([eventId, eventName]) => {
                                     const choices = data.rounds.filter(round => round.event_id === eventId);
-                                    if (!selectedEvents.has(eventId) || choices.length < 2) return [];
+                                    const selected = selectedByEvent.get(eventId);
+                                    if (!selected || choices.length < 2) return [];
                                     return [<label key={eventId} className="grid gap-1 text-sm">{eventName} scored round
-                                        <select className={field} value={choices.find(round => rounds.includes(round.id))?.id}
+                                        <select className={field} value={selected.id} disabled={locked}
                                             onChange={event => selectRound(eventId, Number(event.target.value))}>
                                             {choices.map(round => <option key={round.id} value={round.id}>Round {round.number}</option>)}
                                         </select>
@@ -146,8 +176,8 @@ export function WaveEditor({ data, wave, close, change, saving, error }: DialogP
                             </div>
                         </details>
                     )}
-                </fieldset>
-                {locked && <p className="text-sm text-slate-600">Staffing and rounds are locked after a group starts.</p>}
+                </div>
+                {locked && <p className="text-sm text-slate-600">Wave number, judges, scramblers, and rounds are locked after a group starts.</p>}
             </div>
         </AdminEditDialog>
     );
@@ -155,30 +185,56 @@ export function WaveEditor({ data, wave, close, change, saving, error }: DialogP
 
 export function AttendeeEditor({ data, attendee, close, change, saving, error }: DialogProps & { data: GroupingData; attendee?: Attendee }) {
     const [name, setName] = useState(attendee?.display_name ?? "");
-    const [selections, setSelections] = useState<Record<number, string>>({});
-    const waves: CheckInWave[] = data.waves
-        .filter(wave => (!wave.groups.length || wave.groups.some(group => group.status !== "finished"))
-            && !wave.entries.some(entry => entry.attendee_id === attendee?.id))
-        .map(wave => ({
-            id: wave.id, name: wave.name, number: wave.number, pending: wave.groups.length > 0,
-            rounds: data.rounds.filter(round => wave.round_ids.includes(round.id)),
-        }));
+    const [waves] = useState(() => data.waves.flatMap(wave => {
+        const entry = wave.entries.find(item => item.attendee_id === attendee?.id);
+        const finished = wave.groups.length > 0 && wave.groups.every(group => group.status === "finished");
+        if (finished && !entry) return [];
+        const locked = !!entry && wave.groups.some(group => group.status !== "upcoming" && group.assignments.some(
+            assignment => assignment.role === "solver" && !assignment.did_not_run
+                && assignment.attendee_id === entry.attendee_id && assignment.round_id === entry.round_id,
+        ));
+        return [{
+            id: wave.id, name: wave.name, number: wave.number, entry, locked, pending: wave.groups.length > 0,
+            rounds: data.rounds.filter(round => finished || locked ? round.id === entry?.round_id : wave.round_ids.includes(round.id)),
+            hint: locked ? "This entry is locked because its group has started." : finished ? "This wave has finished. You can remove this entry." : undefined,
+        }];
+    }));
+    const [selections, setSelections] = useState<Record<number, string>>(() => Object.fromEntries(
+        waves.map(wave => [wave.id, wave.entry ? String(wave.entry.round_id) : ""]),
+    ));
+    const fields = waves.map(wave => {
+        const roundId = Number(selections[wave.id]);
+        const changesApprovedEntry = wave.entry && !wave.entry.pending && roundId !== wave.entry.round_id;
+        const pending = wave.pending && roundId > 0 && (wave.entry?.pending || roundId !== wave.entry?.round_id);
+        const hint = wave.hint ?? (wave.pending && changesApprovedEntry && !roundId ? "Review the upcoming groups after saving this removal." : undefined);
+        return { ...wave, pending, hint };
+    });
     return (
         <AdminEditDialog title={attendee ? "Edit attendee" : "Add attendee"}
-            description={attendee ? "Select another wave to add an entry." : "Leave the waves blank to check in a judge or scrambler."}
-            onClose={close} saving={saving} error={error} submitLabel={attendee ? "Save attendee" : "Add attendee"}
+            description={attendee ? "Choose an event for each wave, or choose No entry to remove it." : "Leave the waves blank to check in a judge or scrambler."}
+            onClose={close} saving={saving} error={error} submitLabel={attendee ? "Save changes" : "Add attendee"}
             onSubmit={event => {
                 event.preventDefault();
-                const entries = waves.flatMap(wave => selections[wave.id]
-                    ? [{ wave_id: wave.id, round_id: Number(selections[wave.id]) }] : []);
-                void change({ action: attendee ? "edit_attendee" : "add_attendee", id: attendee?.id, name: name.trim(), entries },
-                    attendee ? "Attendee updated." : "Attendee added.");
+                const entries: CheckInEntry[] = [];
+                const removeEntryIds: number[] = [];
+                for (const wave of waves) {
+                    const roundId = Number(selections[wave.id]);
+                    if (wave.locked || roundId === wave.entry?.round_id) continue;
+                    if (wave.entry) removeEntryIds.push(wave.entry.id);
+                    if (roundId) entries.push({ wave_id: wave.id, round_id: roundId });
+                }
+                if (attendee) {
+                    void change({ action: "edit_attendee", id: attendee.id, name: name.trim(), entries, remove_entry_ids: removeEntryIds },
+                        "Attendee updated.");
+                } else {
+                    void change({ action: "add_attendee", name: name.trim(), entries }, "Attendee added.");
+                }
             }}>
             <div className="grid gap-4">
                 <label className="grid gap-1 text-sm font-semibold">Name
                     <input className={field} required maxLength={511} value={name} onChange={event => setName(event.target.value)} />
                 </label>
-                <CheckInWaveFields waves={waves} selections={selections} onChange={setSelections} />
+                <CheckInWaveFields waves={fields} selections={selections} onChange={setSelections} emptyLabel={attendee ? "No entry" : undefined} />
             </div>
         </AdminEditDialog>
     );
@@ -269,95 +325,28 @@ export function JudgeEditor({ data, wave, group, previousAttendeeId, close, chan
     );
 }
 
-export function LateEntryEditor({ path, data, entry, close, change, saving, error }: DialogProps & {
-    path: string; data: GroupingData; entry: Entry;
+export function LateEntryEditor({ data, entry, close, change, saving, error }: DialogProps & {
+    data: GroupingData; entry: Entry;
 }) {
-    const [options, setOptions] = useState<PlacementResponse | null>(null);
-    const [loadError, setLoadError] = useState("");
-    const [retry, setRetry] = useState(0);
-    const [selection, setSelection] = useState(0);
-    const [judge, setJudge] = useState<number | null>(null);
-    const [changingJudge, setChangingJudge] = useState(false);
-    const [declining, setDeclining] = useState(false);
-    const [rebalancing, setRebalancing] = useState(false);
-    const selected = options?.placements[selection];
-    const judgeId = judge ?? selected?.judge_id;
-    const judgePool = selected?.suggested_judges ?? [];
     const round = data.rounds.find(item => item.id === entry.round_id);
-    const labels = rosterLabels(data.attendees);
-    useEffect(() => {
-        let current = true;
-        apiFetch(`${path}/placements/${entry.id}`, { cache: "no-store" }).then((result: PlacementResponse) => {
-            if (current) setOptions(result);
-        }).catch(failure => {
-            if (current) setLoadError(groupingError(failure, "Could not check available groups."));
-        });
-        return () => { current = false; };
-    }, [path, entry.id, retry]);
-
-    function reload() {
-        setLoadError("");
-        setOptions(null);
-        setSelection(0);
-        setJudge(null);
-        setRetry(value => value + 1);
-    }
+    const wave = data.waves.find(item => item.entries.some(candidate => candidate.id === entry.id && candidate.pending));
+    const attendee = data.attendees.find(person => person.id === entry.attendee_id);
+    const name = rosterLabels(data.attendees).get(entry.attendee_id) ?? "Attendee";
+    const details = [name, round && roundLabel(round), wave && waveLabel(wave)].filter(Boolean).join(" · ");
 
     return (
-        <AdminEditDialog title={declining ? "Decline late entry?" : rebalancing ? "Approve and rebalance?" : "Review late entry"} size="medium"
-            description={`${labels.get(entry.attendee_id) ?? "Attendee"}${round ? ` · ${roundLabel(round)}` : ""}`}
-            onClose={close} saving={saving} error={error} destructive={declining}
-            submitLabel={declining ? "Decline entry" : rebalancing ? "Approve & rebalance" : "Approve & assign"}
-            disabled={!declining && (rebalancing ? !options : !selected)}
+        <AdminEditDialog title="Accept late entry?" description={details}
+            onClose={close} saving={saving} error={error} submitLabel="Accept & rebalance"
+            disabled={!wave || !attendee?.is_present}
             onSubmit={event => {
                 event.preventDefault();
-                if (declining) void change({ action: "reject_entry", id: entry.id }, "Late entry declined.");
-                else if (rebalancing && options) void change({
-                    action: "approve_rebalance", id: entry.id, version: options.version,
+                if (wave && attendee?.is_present) void change({
+                    action: "approve_rebalance", id: entry.id, version: wave.version,
                 }, "Entry approved and upcoming groups updated.");
-                else if (selected && options) void change({
-                    action: "approve_entry", id: entry.id, version: options.version, group_id: selected.group_id, judge_id: judgeId ?? undefined,
-                }, `Entry approved and assigned to Group ${selected.group_number}.`);
             }}>
-            {declining ? <p className="text-sm">This removes the pending entry. The attendee stays checked in.</p> : rebalancing ? (
-                <div className="grid gap-3">
-                    <p className="text-sm">Upcoming assignments may change. Running and finished groups stay locked.</p>
-                    <div><button type="button" className={secondary} onClick={() => { setRebalancing(false); reload(); }}>Review placement options</button></div>
-                </div>
-            ) : (
-                <div className="grid gap-4">
-                    {loadError && <p role="alert" className="text-sm text-red-700">{loadError}</p>}
-                    {!options && !loadError && <p role="status" className="text-sm">Checking stations and staffing…</p>}
-                    {options && !selected && (
-                        <p className="text-sm">No group can take this entry with the current staffing and station limits.</p>
-                    )}
-                    {selected && (
-                        <>
-                            <label className="grid gap-1 text-sm">Assign to
-                                <select className={field} value={selection} onChange={event => {
-                                    setSelection(Number(event.target.value)); setJudge(null); setChangingJudge(false);
-                                }}>
-                                    {options?.placements.map((item, index) => (
-                                        <option key={item.group_id ?? "new"} value={index}>
-                                            {item.group_id === null ? "New group" : "Group"} {item.group_number} · Station {item.station}
-                                        </option>
-                                    ))}
-                                </select>
-                            </label>
-                            {judge !== null ? <p className="text-sm">Preferred judge · {labels.get(judge)}</p>
-                                : judgePool.length > 0 && <p className="text-sm">Judges · {judgePool.map(id => labels.get(id)).join(", ")}</p>}
-                            {selected.judge_ids.length > 0 && (changingJudge ? <JudgeOptions attendees={data.attendees} selected={judgeId ?? null}
-                                eligible={new Set(selected.judge_ids)} onSelect={id => { setJudge(id); setChangingJudge(false); }} />
-                                : <div><button type="button" className={secondary} onClick={() => setChangingJudge(true)}>Choose an additional judge</button></div>)}
-                        </>
-                    )}
-                    <div className="flex flex-wrap gap-2">
-                        <button type="button" className={secondary} onClick={reload}>Refresh options</button>
-                        {options && <button type="button" className={secondary} onClick={() => setRebalancing(true)}>Rebalance upcoming groups</button>}
-                        <button type="button" className={secondary} onClick={() => setDeclining(true)}>Decline entry</button>
-                    </div>
-                </div>
-            )}
+            <p className="text-sm text-slate-700">{!wave ? "This entry is no longer pending." : attendee?.is_present === false
+                ? "Mark the attendee present before accepting."
+                : "Accepting this entry adds the solver and rebalances upcoming groups."}</p>
         </AdminEditDialog>
     );
 }

@@ -20,6 +20,7 @@ class Assignment:
     role: str
     station: int | None = None
     scramble_round_ids: tuple[int, ...] = ()
+    did_not_run: bool = False
 
 
 def match_scramble_rounds(rounds, eligible, people, previous, priority):
@@ -153,7 +154,8 @@ class Staffing:
 def group_assignments(group):
     return [
         Assignment(item.attendee_id, item.competition_round_id, item.role, item.station_number,
-                   tuple(sorted(round_obj.pk for round_obj in item.scramble_rounds.all())) if item.role == Role.SCRAMBLER else ())
+                   tuple(sorted(round_obj.pk for round_obj in item.scramble_rounds.all())) if item.role == Role.SCRAMBLER else (),
+                   did_not_run=item.did_not_run)
         for item in group.assignments.all()
     ]
 
@@ -193,7 +195,7 @@ def generate_schedule(wave):
     locked = list(wave.groups.exclude(status=CompetitionGroup.Status.UPCOMING))
     historical = list(GroupAssignment.objects.filter(group__wave__competition=wave.competition)
                       .exclude(group__in=upcoming).exclude(role=Role.SOLVER).values_list("attendee_id", "role"))
-    already_solved = set(GroupAssignment.objects.filter(group__in=locked, role=Role.SOLVER).values_list(
+    already_solved = set(GroupAssignment.objects.filter(group__in=locked, role=Role.SOLVER, did_not_run=False).values_list(
         "attendee_id", flat=True,
     ))
     staffing = Staffing(wave)
@@ -217,7 +219,11 @@ def generate_schedule(wave):
     assigned = Counter((item.attendee_id, item.round_id) for group in incumbent for item in group if item.role == Role.SOLVER)
     if assigned != expected or any(group_problem(wave, group, staffing) for group in incumbent):
         incumbent = []
-    plan, report = optimize_groups(wave, entries, staffing, required, historical, incumbent, allow_settings_change=not locked)
+    plan, report = optimize_groups(
+        wave, entries, staffing, required, historical, incumbent,
+        allow_station_change=not any(group.status == CompetitionGroup.Status.ACTIVE for group in locked),
+        allow_judge_change=not locked,
+    )
     last_number = max((group.number for group in [*locked, *upcoming]), default=0)
     for index, assignments in enumerate(plan):
         if index < len(upcoming):

@@ -1,7 +1,9 @@
 "use client";
 
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { scrambleEventCode } from "@/lib/scrambleEvents";
+import styles from "./ScrambleSheet.module.css";
+import { scrambleDiagram } from "./scrambleDiagram";
 
 type ScrambleSheetProps = {
     event: string;
@@ -55,6 +57,8 @@ export default function ScrambleSheet({ event, title, subtitle, scrambles, extra
 
     const sheetLabel = `${title} scramble sheet`;
     const surface = "group rounded-sm border border-slate-200 bg-white p-3 text-slate-900 sm:p-4";
+    const splitSheet = showDiagrams && extras.length > 0;
+    const splitRows = Math.max(Math.ceil(scrambles.length / 3), extras.length);
 
     function renderSheet(presenting: boolean, close: () => void) {
         const showNotation = !presenting || !eventCode || showPresentationNotation;
@@ -79,8 +83,8 @@ export default function ScrambleSheet({ event, title, subtitle, scrambles, extra
                 </div>
             </header>
             {showDiagrams && !eventCode && <p className="mt-2 text-xs text-slate-600">Diagrams are unavailable for this event.</p>}
-            <div className={`mt-3 grid gap-5 ${showDiagrams && extras.length
-                ? "lg:grid-cols-[minmax(0,3.5fr)_minmax(0,1fr)] lg:gap-4" : ""}`}>
+            <div className={`mt-4 grid gap-5 ${splitSheet ? styles.split : ""}`}
+                style={splitSheet ? { "--scramble-rows": splitRows } as CSSProperties : undefined}>
                 <ScrambleSection title="Main scrambles" scrambles={scrambles} showNotation={showNotation}
                     showDiagrams={showDiagrams} eventCode={eventCode} />
                 {extras.length > 0 && <ScrambleSection title="Extra scrambles" scrambles={extras} showNotation={showNotation}
@@ -115,16 +119,14 @@ function ScrambleSection({ title, scrambles, showNotation, showDiagrams, eventCo
     eventCode: string | undefined;
     extras?: boolean;
 }) {
-    const sectionStyle = extras && showDiagrams
-        ? "border-t border-orange-200 pt-3 lg:border-l lg:border-t-0 lg:pl-4 lg:pt-0" : "";
     const listStyle = showDiagrams
-        ? `grid grid-cols-1 gap-2 sm:grid-cols-2 ${extras ? "lg:grid-cols-1" : "md:grid-cols-3"}` : "space-y-1";
-    return <section aria-label={title} className={sectionStyle}>
+        ? "grid grid-cols-1 gap-2 sm:grid-cols-2 md:grid-cols-3" : "space-y-1";
+    return <section aria-label={title} className="min-w-0">
         <h3 className={`mb-2 text-sm font-bold ${extras ? "text-orange-900" : "text-slate-700"}`}>{title}</h3>
-        <ol className={listStyle}>
+        <ol className={listStyle + " print:grid print:grid-cols-3 print:gap-2"}>
             {scrambles.map((moves, index) => {
                 const label = `${extras ? "Extra" : "Attempt"} ${index + 1}`;
-                return <li key={label} className={`min-w-0 ${showDiagrams
+                return <li key={label} className={`min-w-0 print:break-inside-avoid ${showDiagrams
                     ? `flex flex-col rounded-sm border p-2 ${extras ? "border-orange-200 bg-orange-50/60" : "border-slate-200"}`
                     : "grid grid-cols-[5.5rem_minmax(0,1fr)] items-baseline gap-2 px-1 py-1"}`}>
                     <h4 className={`text-xs font-bold ${extras ? "text-orange-900" : "text-slate-700"}`}>{label}</h4>
@@ -148,20 +150,8 @@ function ScrambleDiagram({ eventCode, moves, label }: { eventCode: string; moves
 
         async function draw() {
             try {
-                const [{ ExperimentalSVGAnimator }, { eventInfo, puzzles }] = await Promise.all([
-                    import("cubing/twisty"),
-                    import("cubing/puzzles"),
-                ]);
-                const info = eventInfo(eventCode);
-                const puzzle = info && puzzles[info.puzzleID];
-                if (!puzzle) throw new Error("Unsupported puzzle");
-
-                const [kpuzzle, svgSource] = await Promise.all([puzzle.kpuzzle(), puzzle.svg()]);
+                const svg = await scrambleDiagram(eventCode, moves);
                 if (!active) return;
-                const pattern = kpuzzle.defaultPattern().applyAlg(moves);
-                const diagram = new ExperimentalSVGAnimator(kpuzzle, svgSource);
-                diagram.drawPattern(pattern);
-                const svg = diagram.svgElement;
                 svg.style.display = "block";
                 svg.style.width = "100%";
                 svg.style.height = "100%";
@@ -181,7 +171,8 @@ function ScrambleDiagram({ eventCode, moves, label }: { eventCode: string; moves
     }, [eventCode, moves]);
 
     return (
-        <div className="relative my-1 h-[clamp(6rem,19dvh,12rem)] group-data-[presenting=true]:h-[clamp(6rem,29dvh,27rem)]">
+        <div className={`relative my-1 h-[clamp(6rem,19dvh,12rem)] group-data-[presenting=true]:h-[clamp(6rem,29dvh,27rem)] ${
+            status === "ready" ? "print:h-24" : "print:hidden"}`}>
             <div ref={hostRef} className="h-full w-full" role={status === "ready" ? "img" : undefined}
                 aria-label={status === "ready" ? `Scrambled puzzle state for ${label.toLowerCase()}` : undefined} />
             {status !== "ready" && <p className="absolute inset-0 grid place-items-center text-xs text-slate-600">

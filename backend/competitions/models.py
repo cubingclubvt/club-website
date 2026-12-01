@@ -241,11 +241,14 @@ class GroupAssignment(models.Model):
     attendee = models.ForeignKey(CompetitionAttendance, on_delete=models.CASCADE, related_name="group_assignments")
     role = models.CharField(max_length=10, choices=Role.choices)
     station_number = models.PositiveSmallIntegerField(null=True, blank=True, validators=[MinValueValidator(1)])
+    did_not_run = models.BooleanField(default=False, db_default=False)
 
     class Meta:
         constraints = [
             models.UniqueConstraint(fields=["group", "attendee"], name="unique_group_assignment_person"),
             models.UniqueConstraint(fields=["group", "role", "station_number"], name="unique_group_role_per_station"),
+            models.CheckConstraint(condition=models.Q(did_not_run=False) | models.Q(role="solver"),
+                                   name="only_solvers_can_miss_group"),
             models.CheckConstraint(
                 condition=models.Q(role__in=("judge", "scrambler"), competition_round__isnull=True, station_number__isnull=True)
                 | (models.Q(role="solver", competition_round__isnull=False)
@@ -273,8 +276,10 @@ class ScrambleSetQuerySet(models.QuerySet):
         return self.exclude(scrambles=[], extra_scrambles=[])
 
     def for_results(self):
-        return self.with_scrambles().exclude(
-            generated_at__isnull=False, group__status__in=[CompetitionGroup.Status.UPCOMING, CompetitionGroup.Status.ACTIVE],
+        grouped_round = CompetitionGroup.objects.filter(wave__allowed_rounds=models.OuterRef("competition_round_id"))
+        return self.with_scrambles().filter(
+            models.Q(group__status=CompetitionGroup.Status.FINISHED)
+            | (models.Q(group__isnull=True) & ~models.Exists(grouped_round)),
         )
 
 

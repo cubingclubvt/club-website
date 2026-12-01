@@ -29,6 +29,17 @@ body {
   font-family: var(--font-roboto-mono), monospace;
 }
 
+@media print {
+  body:has([data-competition-print]) > :is(header, footer) {
+    display: none;
+  }
+
+  body:has([data-competition-print]) > main {
+    display: block;
+    background: white;
+  }
+}
+
 
 
 

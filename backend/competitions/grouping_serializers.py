@@ -42,15 +42,20 @@ class RecordIdSerializer(serializers.Serializer):
 
 
 class EditAttendeeSerializer(AttendeeSerializer, RecordIdSerializer):
-    pass
+    remove_entry_ids = serializers.ListField(child=serializers.IntegerField(min_value=1), default=list, max_length=50)
 
 
 class WaveVersionSerializer(RecordIdSerializer):
     version = serializers.IntegerField(min_value=0)
 
 
-class GroupStatusSerializer(WaveVersionSerializer):
+class FinishGroupSerializer(WaveVersionSerializer):
+    no_show_ids = serializers.ListField(child=serializers.IntegerField(min_value=1), required=False, max_length=100)
+
+
+class GroupStatusSerializer(FinishGroupSerializer):
     status = serializers.ChoiceField(choices=["active", "finished"])
+    allow_out_of_order = serializers.BooleanField(default=False)
 
 
 class JudgeSerializer(WaveVersionSerializer):

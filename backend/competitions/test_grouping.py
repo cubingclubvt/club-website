@@ -38,9 +38,9 @@ class GroupingTests(TestCase):
     def command(self, action, **data):
         return self.admin.post(self.path, {"action": action, **data}, format="json")
 
-    def wave(self, *, number=1, stations=2, scramblers=1, judges=None, rounds=None):
+    def wave(self, *, number=1, name="", stations=2, scramblers=1, judges=None, rounds=None):
         response = self.command(
-            "save_wave", number=number, name="", station_count=stations, scramblers_per_group=scramblers,
+            "save_wave", number=number, name=name, station_count=stations, scramblers_per_group=scramblers,
             round_ids=rounds or [self.round.pk], judges_per_group=judges,
         )
         self.assertEqual(response.status_code, 200, response.json())
@@ -91,12 +91,52 @@ class GroupingTests(TestCase):
             response = self.guest.post(path, payload, format="json")
             self.assertEqual(response.status_code, 201, response.json())
             self.assertEqual(response.json()["pending_waves"], [])
+            self.assertEqual(response.json()["entries"][0]["round"]["id"], self.round.pk)
         self.assertEqual(self.competition.attendance.count(), 1)
         self.assertEqual(self.guest.post(path, {**payload, "check_in_key": str(uuid4())}, format="json").status_code, 201)
         self.assertEqual(self.competition.attendance.filter(display_name="Same Name").count(), 2)
         self.assertEqual(self.command("check_in_status", closed=True).status_code, 200)
         self.assertTrue(self.guest.get(path).json()["closed"])
         self.assertEqual(self.guest.post(path, {**payload, "check_in_key": str(uuid4())}, format="json").status_code, 409)
+
+    def test_check_in_accepts_distinct_rounds_of_the_same_event_and_returns_saved_choices(self):
+        second_round = self.competition.rounds.create(event=self.first_event, round_type=self.round.round_type, number=2)
+        first_wave = self.wave(name="3x3 only", scramblers=0, judges=0)
+        later_slot = self.wave(number=2, name="Later slot", scramblers=0, judges=0)
+        mixed_wave = self.wave(number=3, name="Open choice", scramblers=0, judges=0,
+                               rounds=[second_round.pk, self.other_round.pk])
+        self.attendee("Early solver", mixed_wave, second_round.pk)
+        self.generated(mixed_wave)
+        token = self.admin.get(self.path).json()["token"]
+        path = reverse("competition_check_in", args=[token])
+        first_choice = {"wave_id": first_wave["id"], "round_id": self.round.pk}
+        repeated_choice = {"wave_id": later_slot["id"], "round_id": self.round.pk}
+        second_choice = {"wave_id": mixed_wave["id"], "round_id": second_round.pk}
+        payload = {"name": "Two rounds", "check_in_key": str(uuid4())}
+
+        duplicate = self.guest.post(path, {**payload, "entries": [first_choice, repeated_choice]}, format="json")
+        self.assertEqual(duplicate.status_code, 400, duplicate.json())
+        self.assertFalse(self.competition.attendance.filter(display_name=payload["name"]).exists())
+
+        accepted = self.guest.post(path, {**payload, "entries": [second_choice, first_choice]}, format="json")
+        self.assertEqual(accepted.status_code, 201, accepted.json())
+        receipt = accepted.json()
+        self.assertEqual(receipt["entries"], [
+            {
+                "wave": {"id": first_wave["id"], "number": 1, "name": "3x3 only"},
+                "round": {"id": self.round.pk, "event": "3x3", "event_id": self.first_event.pk, "number": 1},
+                "pending": False,
+            },
+            {
+                "wave": {"id": mixed_wave["id"], "number": 3, "name": "Open choice"},
+                "round": {"id": second_round.pk, "event": "3x3", "event_id": self.first_event.pk, "number": 2},
+                "pending": True,
+            },
+        ])
+        self.assertEqual(receipt["pending_waves"], [3])
+        retried = self.guest.post(path, {**payload, "entries": [second_choice]}, format="json")
+        self.assertEqual(retried.status_code, 201, retried.json())
+        self.assertEqual(retried.json(), receipt)
 
     def test_mixed_group_staffing_respects_stations_and_event_approval(self):
         wave = self.wave(stations=2, scramblers=2, rounds=[self.round.pk, self.other_round.pk])
@@ -342,6 +382,104 @@ class GroupingTests(TestCase):
         self.assertTrue(all(row["attendee_id"] != completed_attendee
                             for group in upcoming for row in group["assignments"] if row["role"] == "solver"))
 
+    def test_confirmed_out_of_order_start_leaves_earlier_groups_upcoming(self):
+        wave = self.wave(stations=1, scramblers=0, judges=0)
+        self.attendee("First solver", wave)
+        self.attendee("Second solver", wave)
+        wave = self.generated(wave)
+        first, second = wave["groups"]
+
+        refused = self.command("group_status", id=second["id"], version=wave["version"], status="active")
+        self.assertEqual(refused.status_code, 409, refused.json())
+        started = self.command("group_status", id=second["id"], version=wave["version"], status="active", allow_out_of_order=True)
+        self.assertEqual(started.status_code, 200, started.json())
+        wave, = started.json()["waves"]
+        self.assertEqual(wave["groups"][0], first)
+        self.assertEqual(wave["groups"][1]["status"], "active")
+        blocked = self.command("group_status", id=first["id"], version=wave["version"], status="active", allow_out_of_order=True)
+        self.assertEqual(blocked.status_code, 409, blocked.json())
+
+        finished = self.command("group_status", id=second["id"], version=wave["version"], status="finished")
+        self.assertEqual(finished.status_code, 200, finished.json())
+        wave, = finished.json()["waves"]
+        returned = self.command("group_status", id=first["id"], version=wave["version"], status="active")
+        self.assertEqual(returned.status_code, 200, returned.json())
+        self.assertEqual([group["status"] for group in returned.json()["waves"][0]["groups"]], ["active", "finished"])
+
+    def test_changing_stations_between_groups_rebuilds_only_upcoming_groups(self):
+        wave = self.wave(stations=2, scramblers=0, judges=0)
+        for number in range(4):
+            self.attendee(f"Solver {number}", wave)
+        wave = self.generated(wave)
+        first, second = wave["groups"]
+        scramble = self.round.scramble_sets.create(number=1, group_id=first["id"], scrambles=["R U"], generator_name="manual")
+        started = self.command("group_status", id=first["id"], version=wave["version"], status="active")
+        self.assertEqual(started.status_code, 200, started.json())
+        wave, = started.json()["waves"]
+        settings = {"id": wave["id"], "name": wave["name"], "number": wave["number"], "station_count": 1,
+                    "round_ids": wave["round_ids"], "judges_per_group": 0, "scramblers_per_group": 0}
+        blocked = self.command("save_wave", version=wave["version"], **settings)
+        self.assertEqual(blocked.status_code, 409, blocked.json())
+
+        finished = self.command("group_status", id=first["id"], version=wave["version"], status="finished")
+        self.assertEqual(finished.status_code, 200, finished.json())
+        wave, = finished.json()["waves"]
+        resized = self.command("save_wave", version=wave["version"], **settings)
+        self.assertEqual(resized.status_code, 200, resized.json())
+        updated, = resized.json()["waves"]
+        self.assertEqual(updated["station_count"], 1)
+        self.assertEqual(updated["groups"][0], wave["groups"][0])
+        self.assertEqual({row["attendee_id"] for group in updated["groups"][1:] for row in group["assignments"]},
+                         {row["attendee_id"] for row in second["assignments"]})
+        self.assertEqual([len(group["assignments"]) for group in updated["groups"][1:]], [1, 1])
+        self.assertEqual(resized.json()["generation"]["group_count"], 2)
+        scramble.refresh_from_db()
+        self.assertEqual(scramble.group_id, first["id"])
+
+    def test_infeasible_station_change_keeps_previous_schedule(self):
+        wave = self.wave(stations=2, scramblers=0, judges=0, rounds=[self.round.pk, self.other_round.pk])
+        self.attendee("3x3 solver", wave)
+        self.attendee("2x2 solver", wave, self.other_round.pk)
+        wave = self.generated(wave)
+        group, = wave["groups"]
+        for round_obj in (self.round, self.other_round):
+            round_obj.scramble_sets.create(number=1, group_id=group["id"], scrambles=["R U"], generator_name="manual")
+        previous = self.admin.get(self.path).json()["waves"][0]
+        blocked = self.command("save_wave", id=wave["id"], version=wave["version"], number=wave["number"], name="Changed",
+                               station_count=1, scramblers_per_group=0, judges_per_group=0, round_ids=wave["round_ids"])
+        self.assertEqual(blocked.status_code, 409, blocked.json())
+        self.assertEqual(self.admin.get(self.path).json()["waves"][0], previous)
+
+    def test_no_show_can_be_scheduled_again_without_rescheduling_finished_solvers(self):
+        wave = self.wave(stations=2, scramblers=0, judges=0)
+        missed = self.attendee("Returning solver", wave)
+        finished = self.attendee("Finished solver", wave)
+        wave = self.generated(wave)
+        group, = wave["groups"]
+        started = self.command("group_status", id=group["id"], version=wave["version"], status="active")
+        self.assertEqual(started.status_code, 200, started.json())
+        active_wave, = started.json()["waves"]
+        self.assertEqual(self.command("attendance", id=missed["id"], is_present=False).status_code, 200)
+
+        invalid = self.command("group_status", id=group["id"], version=active_wave["version"],
+                               status="finished", no_show_ids=[9999])
+        self.assertEqual(invalid.status_code, 400, invalid.json())
+        result = self.command("group_status", id=group["id"], version=active_wave["version"], status="finished")
+        self.assertEqual(result.status_code, 200, result.json())
+        finished_wave, = result.json()["waves"]
+        history, = finished_wave["groups"]
+        self.assertEqual(history["status"], "finished")
+        self.assertEqual({row["attendee_id"]: row["did_not_run"] for row in history["assignments"]},
+                         {missed["id"]: True, finished["id"]: False})
+        self.assertEqual(self.command("generate", id=finished_wave["id"], version=finished_wave["version"]).status_code, 409)
+
+        self.assertEqual(self.command("attendance", id=missed["id"], is_present=True).status_code, 200)
+        regenerated = self.generated(finished_wave)
+        previous, next_group = regenerated["groups"]
+        self.assertEqual(previous, history)
+        self.assertEqual(next_group["status"], "upcoming")
+        self.assertEqual([row["attendee_id"] for row in next_group["assignments"] if row["role"] == "solver"], [missed["id"]])
+
     def test_late_entry_preserves_running_group_and_linked_scrambles(self):
         wave = self.wave(stations=2)
         attendees = [self.attendee(f"Solver {number}", wave) for number in range(3)]
@@ -429,6 +567,62 @@ class GroupingTests(TestCase):
         self.assertEqual(self.command("remove_entry", id=entry_id).status_code, 200)
         self.assertEqual(self.competition.attendance.count(), 1)
 
+    def test_attendee_edit_moves_a_scored_round_to_another_wave(self):
+        first = self.wave(number=1)
+        second = self.wave(number=2)
+        person = self.attendee("Solver", first)
+        entry = WaveEntry.objects.get(attendee_id=person["id"])
+
+        moved = self.command(
+            "edit_attendee", id=person["id"], name="Solver", remove_entry_ids=[entry.pk],
+            entries=[{"wave_id": second["id"], "round_id": self.round.pk}],
+        )
+        self.assertEqual(moved.status_code, 200, moved.json())
+        new_entry = WaveEntry.objects.get(attendee_id=person["id"])
+        self.assertEqual(new_entry.wave_id, second["id"])
+        self.assertFalse(new_entry.is_pending)
+
+        removed = self.command(
+            "edit_attendee", id=person["id"], name="Solver", remove_entry_ids=[new_entry.pk], entries=[],
+        )
+        self.assertEqual(removed.status_code, 200, removed.json())
+        self.assertFalse(WaveEntry.objects.exists())
+        self.assertTrue(self.competition.attendance.filter(pk=person["id"]).exists())
+
+    def test_attendee_edit_respects_scheduled_assignments(self):
+        wave = self.wave(stations=1, scramblers=0, judges=0, rounds=[self.round.pk, self.other_round.pk])
+        first_person = self.attendee("First solver", wave)
+        second_person = self.attendee("Second solver", wave)
+        wave = self.generated(wave)
+        first_group, second_group = wave["groups"]
+        people = {person["id"] for person in [first_person, second_person]}
+        started = self.command("group_status", id=first_group["id"], version=wave["version"], status="active")
+        self.assertEqual(started.status_code, 200, started.json())
+        locked_person = first_group["assignments"][0]["attendee_id"]
+        editable_person, = people - {locked_person}
+        locked = WaveEntry.objects.get(attendee_id=locked_person)
+        editable = WaveEntry.objects.get(attendee_id=editable_person)
+
+        blocked = self.command("edit_attendee", id=locked_person, name="Renamed", remove_entry_ids=[locked.pk], entries=[])
+        self.assertEqual(blocked.status_code, 409, blocked.json())
+        self.assertTrue(WaveEntry.objects.filter(pk=locked.pk).exists())
+        self.assertNotEqual(self.competition.attendance.get(pk=locked_person).display_name, "Renamed")
+
+        scramble = self.round.scramble_sets.create(
+            number=1, group_id=second_group["id"], scrambles=["R U"], generator_name="cubing.js",
+        )
+        replaced = self.command(
+            "edit_attendee", id=editable_person, name="Renamed", remove_entry_ids=[editable.pk],
+            entries=[{"wave_id": wave["id"], "round_id": self.other_round.pk}],
+        )
+        self.assertEqual(replaced.status_code, 200, replaced.json())
+        new_entry = WaveEntry.objects.get(attendee_id=editable_person)
+        self.assertEqual(new_entry.competition_round_id, self.other_round.pk)
+        self.assertTrue(new_entry.is_pending)
+        self.assertFalse(GroupAssignment.objects.filter(group_id=second_group["id"], attendee_id=editable_person).exists())
+        self.assertFalse(self.round.scramble_sets.filter(pk=scramble.pk).exists())
+        self.assertTrue(GroupAssignment.objects.filter(group_id=first_group["id"], attendee_id=locked_person).exists())
+
     def test_fixed_judge_pool_does_not_add_a_judge_for_a_late_solver(self):
         wave = self.wave(stations=3, scramblers=0, judges=1)
         self.attendee("First solver", wave)
@@ -452,6 +646,30 @@ class GroupingTests(TestCase):
         assignments = result.json()["waves"][0]["groups"][0]["assignments"]
         self.assertEqual([row["attendee_id"] for row in assignments if row["role"] == "judge"], [judge["id"]])
         self.assertEqual(len([row for row in assignments if row["role"] == "solver"]), 3)
+
+    def test_admin_scramble_export_is_ordered_and_scoped_to_requested_group(self):
+        from competitions.models import CompetitionGroup
+
+        first = self.wave(number=1, rounds=[self.round.pk, self.other_round.pk])
+        second = self.wave(number=2)
+        first_group = CompetitionGroup.objects.create(wave_id=first["id"], number=1)
+        second_group = CompetitionGroup.objects.create(wave_id=second["id"], number=1)
+        self.round.scramble_sets.create(number=1, group=second_group, scrambles=["R"], generator_name="manual")
+        self.round.scramble_sets.create(number=2, group=first_group, scrambles=["U"], extra_scrambles=["F"], generator_name="manual")
+        self.other_round.scramble_sets.create(number=1, group=first_group, scrambles=["D"], generator_name="manual")
+        self.round.scramble_sets.create(number=3, scrambles=["L"], generator_name="manual")
+
+        url = reverse("group_scramble_export", args=[self.competition.pk])
+        self.assertIn(self.guest.get(url).status_code, (401, 403))
+        groups = self.admin.get(url).json()["groups"]
+        self.assertEqual([(group["wave_number"], group["number"]) for group in groups], [(1, 1), (2, 1)])
+        self.assertEqual([item["event"] for item in groups[0]["sets"]], ["2x2", "3x3"])
+        self.assertEqual(groups[0]["sets"][1]["extra_scrambles"], ["F"])
+        self.assertEqual(self.admin.get(url, {"group": second_group.pk}).json()["groups"], groups[1:])
+        filtered = self.admin.get(url, {"group": first_group.pk, "round_id": self.other_round.pk}).json()["groups"]
+        self.assertEqual(filtered, [{**groups[0], "sets": groups[0]["sets"][:1]}])
+        self.assertEqual(self.admin.get(url, {"group": second_group.pk, "round_id": self.other_round.pk}).json()["groups"], [])
+        self.assertEqual(self.admin.get(url, {"group": 999999}).status_code, 404)
 
     def test_same_event_round_can_span_multiple_waves(self):
         second_round = self.competition.rounds.create(event=self.first_event, round_type=self.round.round_type, number=2)

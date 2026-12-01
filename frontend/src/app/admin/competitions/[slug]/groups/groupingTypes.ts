@@ -2,7 +2,7 @@ import type { OfferedRound } from "@/lib/grouping";
 
 export type Attendee = { id: number; display_name: string; is_present: boolean };
 export type Assignment = { attendee_id: number } & (
-    | { role: "solver"; round_id: number; station: number | null }
+    | { role: "solver"; round_id: number; station: number | null; did_not_run: boolean }
     | { role: "judge"; round_id: null; station: null }
     | { role: "scrambler"; round_id: null; round_ids: number[]; station: null }
 );
@@ -27,6 +27,13 @@ export type Wave = {
     entries: Entry[];
     groups: Group[];
 };
+
+export function groupScrambleRoundIds(wave: Wave, group: Group) {
+    const solverRounds = group.assignments.filter(assignment => assignment.role === "solver").map(assignment => assignment.round_id);
+    const roundIds = group.assignments.length ? solverRounds : wave.round_ids;
+    return [...new Set([...roundIds, ...group.scramble_round_ids])];
+}
+
 export type GroupingData = {
     closed: boolean;
     token: string;
@@ -44,15 +51,6 @@ export type GenerationReport = {
     suggestion?: string;
     judge_suggestion?: string;
 };
-export type Placement = {
-    group_id: number | null;
-    group_number: number;
-    station: number;
-    judge_id: number | null;
-    judge_ids: number[];
-    suggested_judges: number[];
-};
-export type PlacementResponse = { version: number; placements: Placement[] };
 export type GroupingCommand = (payload: Record<string, unknown>, notice: string) => Promise<void>;
 export type ProgressAction = "active" | "finished" | "record_finished";
 

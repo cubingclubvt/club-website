@@ -16,6 +16,7 @@ urlpatterns = [
         path("admin/<int:competition_id>/grouping/placements/<int:entry_id>", grouping_views.late_entry_placements, name="late_entry_placements"),
         path("admin/<int:competition_id>/grouping/qr", grouping_views.check_in_qr, name="check_in_qr"),
         path("admin/<int:competition_id>/grouping/scrambles", grouping_scrambles.group_scramble_sets, name="group_scramble_sets"),
+        path("admin/<int:competition_id>/grouping/scrambles/export", grouping_scrambles.group_scramble_export, name="group_scramble_export"),
         path("admin/solves/competitors", views.solve_competitors, name="solve_competitors"),
         path("admin/<int:competition_id>/rounds/<int:round_id>/solves", views.admin_round_solves, name="admin_round_solves"),
         path("admin/<int:competition_id>/rounds/<int:round_id>/solves/<int:solve_id>", views.admin_solve, name="admin_solve"),

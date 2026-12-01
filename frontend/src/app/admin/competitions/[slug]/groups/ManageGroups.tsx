@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { ApiError, apiBodyFetch, apiFetch } from "@/lib/api";
-import { checkInPath, waveLabel } from "@/lib/grouping";
+import { checkInPath, roundLabel, waveLabel } from "@/lib/grouping";
 import {
     AttendeeEditor, ConfirmGroupingChange, ConfirmGroupProgress, groupingError, JudgeEditor, LateEntryEditor,
     ScramblerEditor, ShareCheckIn, WaveEditor,
@@ -22,7 +22,7 @@ type Dialog =
     | { kind: "remove-wave"; wave: Wave }
     | { kind: "regenerate"; wave: Wave }
     | { kind: "progress"; action: ProgressAction; group: Group; wave: Wave }
-    | { kind: "late" | "remove-entry"; entry: Entry }
+    | { kind: "late"; entry: Entry }
     | { kind: "judge"; waveId: number; groupId: number; previousAttendeeId: number; version: number };
 
 type ScrambleResult = { created: number; remaining: boolean; unsupported: string[]; failed: string[] };
@@ -73,22 +73,30 @@ export default function ManageGroups({ competitionId, slug, initial, requestedGr
     const events = new Map(data.rounds.map(round => [round.event_id, round.event]));
     const presentCount = data.attendees.filter(person => person.is_present).length;
     const visibleRoster = data.attendees.filter(person => personLabel(person.id).toLocaleLowerCase().includes(search.trim().toLocaleLowerCase()));
-    const entriesByPerson = new Map<number, { entry: Entry; waveId: number }[]>();
+    const entriesByPerson = new Map<number, Entry[]>();
+    const firstEntryByNameAndRound = new Map<string, Entry>();
+    const possibleDuplicates = new Set<number>();
     const startedPeople = new Set<number>();
-    const startedEntries = new Set<string>();
     for (const item of waves) {
         for (const entry of item.entries) {
             const entries = entriesByPerson.get(entry.attendee_id) ?? [];
-            entries.push({ entry, waveId: item.id });
+            entries.push(entry);
             entriesByPerson.set(entry.attendee_id, entries);
+            const name = people.get(entry.attendee_id)?.display_name.trim().replace(/\s+/g, " ").toLowerCase();
+            if (name) {
+                const key = `${entry.round_id}:${name}`;
+                const matchingEntry = firstEntryByNameAndRound.get(key);
+                if (!matchingEntry) firstEntryByNameAndRound.set(key, entry);
+                else if (matchingEntry.attendee_id !== entry.attendee_id) {
+                    possibleDuplicates.add(matchingEntry.id);
+                    possibleDuplicates.add(entry.id);
+                }
+            }
         }
         for (const group of item.groups) {
             if (group.status === "upcoming") continue;
             for (const assignment of group.assignments) {
                 startedPeople.add(assignment.attendee_id);
-                if (assignment.role === "solver") {
-                    startedEntries.add(`${item.id}/${assignment.attendee_id}/${assignment.round_id}`);
-                }
             }
         }
     }
@@ -138,14 +146,19 @@ export default function ManageGroups({ competitionId, slug, initial, requestedGr
             if (payload.action === "save_wave") {
                 setWaveId(result.waves.find(item => item.number === payload.number)?.id);
             }
-            if (payload.action === "generate") setTab("groups");
+            const rebuiltForStations = payload.action === "save_wave" && !!result.generation;
+            if (payload.action === "generate" || rebuiltForStations) {
+                const groups = result.waves.find(item => item.id === payload.id)?.groups ?? [];
+                setGroupId(groups.find(group => group.status === "active")?.id ?? groups.find(group => group.status === "upcoming")?.id);
+                setTab("groups");
+            }
             if (payload.action === "record_finished" || (payload.action === "group_status" && payload.status === "finished")) {
                 const nextGroup = result.waves.find(item => item.id === waveId)?.groups.find(group => group.status === "upcoming");
                 setGroupId(nextGroup?.id ?? Number(payload.id));
             }
             setDialog(null);
-            setNotice(message);
-            if (["generate", "approve_entry", "approve_rebalance"].includes(String(payload.action))) {
+            setNotice(rebuiltForStations ? "Wave saved and upcoming groups regenerated." : message);
+            if (rebuiltForStations || payload.action === "generate" || payload.action === "approve_rebalance") {
                 await prepareScrambles();
             }
         } catch (failure) {
@@ -330,14 +343,14 @@ export default function ManageGroups({ competitionId, slug, initial, requestedGr
                                                 {!person.is_present && <span className="text-xs text-slate-600">Away</span>}
                                             </div>
                                             {entries.length > 0 && <ul className="mt-1 flex flex-wrap gap-1.5">
-                                                {entries.map(({ entry, waveId }) => {
+                                                {entries.map(entry => {
                                                     const round = rounds.get(entry.round_id);
-                                                    const started = startedEntries.has(`${waveId}/${person.id}/${entry.round_id}`);
-                                                    return round ? <li key={entry.id} className="inline-flex items-center gap-1 rounded-sm bg-slate-100 pl-1.5 pr-1 text-xs text-slate-700">
-                                                        <span>{round.event}{entry.pending ? " (pending)" : ""}</span>
-                                                        {!started && <button type="button" className="min-h-6 min-w-6 text-sm text-slate-600 hover:text-red-700"
-                                                            aria-label={`Remove ${round.event} entry for ${name}`}
-                                                            onClick={() => open({ kind: "remove-entry", entry })}>×</button>}
+                                                    return round ? <li key={entry.id} className="inline-flex items-center gap-1 rounded-sm bg-slate-100 px-1.5 py-1 text-xs text-slate-700">
+                                                        <span>{roundLabel(round)}{entry.pending ? " (pending)" : ""}</span>
+                                                        {possibleDuplicates.has(entry.id) && <span className="rounded-sm bg-amber-100 px-1.5 py-0.5 text-amber-900"
+                                                            title="Another attendee with this name has an entry for the same scored round.">
+                                                            Possible duplicate
+                                                        </span>}
                                                     </li> : null;
                                                 })}
                                             </ul>}
@@ -382,6 +395,7 @@ export default function ManageGroups({ competitionId, slug, initial, requestedGr
                     else void change({ action: "generate", id: wave.id, version: wave.version }, "Groups generated.");
                 }}
                 onPrepare={() => void retryScrambles()} onReview={entry => open({ kind: "late", entry })}
+                onRemoveEntry={entry => void change({ action: "reject_entry", id: entry.id }, "Late entry removed.")}
                 onStatus={action => {
                     if (currentGroup) open({ kind: "progress", action, group: currentGroup, wave });
                 }}
@@ -394,7 +408,7 @@ export default function ManageGroups({ competitionId, slug, initial, requestedGr
             {dialog?.kind === "edit-attendee" && <AttendeeEditor {...dialogProps} data={data} attendee={dialog.attendee} />}
             {dialog?.kind === "share" && <ShareCheckIn path={path} token={data.token} close={dialogProps.close} />}
             {dialog?.kind === "scrambler" && <ScramblerEditor {...dialogProps} data={data} attendee={dialog.attendee} />}
-            {dialog?.kind === "late" && <LateEntryEditor {...dialogProps} data={data} entry={dialog.entry} path={path} />}
+            {dialog?.kind === "late" && <LateEntryEditor {...dialogProps} data={data} entry={dialog.entry} />}
             {dialog?.kind === "regenerate" && <ConfirmGroupingChange {...dialogProps}
                 title="Regenerate upcoming groups?" description={waveLabel(dialog.wave)} label="Regenerate groups"
                 notice="Upcoming groups updated." destructive={false}
@@ -402,7 +416,7 @@ export default function ManageGroups({ competitionId, slug, initial, requestedGr
                 <p className="text-sm">This rebuilds the upcoming groups in this wave. Running and finished groups keep their assignments.</p>
             </ConfirmGroupingChange>}
             {dialog?.kind === "progress" && <ConfirmGroupProgress {...dialogProps} group={dialog.group}
-                wave={dialog.wave} progress={dialog.action} />}
+                wave={dialog.wave} progress={dialog.action} people={people} personLabel={personLabel} />}
             {dialog?.kind === "judge" && judgeGroup && judgeWave && <JudgeEditor
                 {...dialogProps} data={data} group={judgeGroup} wave={{ ...judgeWave, version: dialog.version }}
                 previousAttendeeId={dialog.previousAttendeeId} />}
@@ -417,12 +431,6 @@ export default function ManageGroups({ competitionId, slug, initial, requestedGr
                     label="Remove attendee" notice="Check-in removed."
                     action={{ action: "remove_attendee", id: dialog.attendee.id }}>
                     <p className="text-sm">This removes the check-in, its wave entries, and any upcoming assignments. Regenerate affected groups before starting them.</p>
-                </ConfirmGroupingChange>
-            )}
-            {dialog?.kind === "remove-entry" && (
-                <ConfirmGroupingChange {...dialogProps} title="Remove wave entry?" description={personLabel(dialog.entry.attendee_id)}
-                    label="Remove entry" notice="Wave entry removed." action={{ action: "remove_entry", id: dialog.entry.id }}>
-                    <p className="text-sm">The attendee stays checked in. Their upcoming solver assignment for this event is removed.</p>
                 </ConfirmGroupingChange>
             )}
         </div>

@@ -2,11 +2,13 @@
 
 import { useEffect, useState, type FormEvent } from "react";
 import { apiBodyFetch, apiFetch } from "@/lib/api";
+import { roundLabel } from "@/lib/grouping";
 import AdminEditDialog from "../../../_components/AdminEditDialog";
 import CompetitionRoundPicker from "../../_components/CompetitionRoundPicker";
 import roundRequestError from "../../_lib/roundRequestError";
 import type { SolveRound } from "../../_lib/solves";
 import ScrambleSheet from "./ScrambleSheet";
+import type { ScrambleExport } from "./scramblePdf";
 
 type Group = { id: number; number: number; wave_number: number; wave_name: string };
 export type ScrambleGroup = Group & { roundIds: number[] };
@@ -40,62 +42,124 @@ function assignmentFilter(set: ScrambleSet) {
     return set.group_label ? `custom-${set.id}` : "round";
 }
 
+function ScrambleFilters({ groups, group, rounds, roundId, onGroupChange, onRoundChange, alternateWave, allowAllEvents = false }: {
+    groups: ScrambleGroup[]; group?: ScrambleGroup; rounds: SolveRound[]; roundId?: number;
+    onGroupChange: (id: number | null) => void; onRoundChange: (id: number | undefined) => void;
+    alternateWave: string; allowAllEvents?: boolean;
+}) {
+    const waves = [...new Map(groups.map(option => [option.wave_number, option.wave_name]))];
+    const groupOptions = group ? groups.filter(option => option.wave_number === group.wave_number) : [];
+    const filterClass = selectClass + " disabled:bg-slate-100 disabled:text-slate-500";
+
+    return <div className="grid gap-3 sm:grid-cols-3">
+        <label className="block min-w-0 text-sm font-semibold">Wave
+            <select className={filterClass} value={group?.wave_number ?? ""} onChange={event => {
+                onGroupChange(groups.find(option => String(option.wave_number) === event.target.value)?.id ?? null);
+            }}>
+                {waves.map(([number, name]) => (
+                    <option key={number} value={number}>Wave {number}{name ? ` · ${name}` : ""}</option>
+                ))}
+                <option value="">{alternateWave}</option>
+            </select>
+        </label>
+        {(group || allowAllEvents) && <label className="block min-w-0 text-sm font-semibold">Group
+            <select className={filterClass} value={group?.id ?? ""} disabled={!group}
+                onChange={event => onGroupChange(Number(event.target.value))}>
+                {!group && <option value="">All groups</option>}
+                {groupOptions.map(option => <option key={option.id} value={option.id}>Group {option.number}</option>)}
+            </select>
+        </label>}
+        {(group || allowAllEvents) && <label className="block min-w-0 text-sm font-semibold">Event
+            <select className={filterClass} value={roundId ?? ""} disabled={!rounds.length}
+                onChange={event => onRoundChange(Number(event.target.value) || undefined)}>
+                {allowAllEvents ? <option value="">All events</option> : !rounds.length && <option value="">No events</option>}
+                {rounds.map(round => <option key={round.id} value={round.id}>{roundLabel(round)}</option>)}
+            </select>
+        </label>}
+    </div>;
+}
+
 export default function ManageScrambles({ competitionId, rounds, groups, initialGroup }: {
     competitionId: number; rounds: SolveRound[]; groups: ScrambleGroup[]; initialGroup?: number;
 }) {
     const [groupId, setGroupId] = useState<number | null>(initialGroup ?? groups[0]?.id ?? null);
+    const [roundId, setRoundId] = useState<number>();
+    const [downloading, setDownloading] = useState(false);
     const group = groups.find(option => option.id === groupId);
-    const waves = [...new Map(groups.map(option => [option.wave_number, option.wave_name]))];
+    const groupRounds = rounds.filter(round => group?.roundIds.includes(round.id));
+    const round = groupRounds.find(option => option.id === roundId) ?? groupRounds[0];
+
     return (
         <div className="overflow-hidden rounded-md border border-slate-200 bg-slate-50 text-slate-900 shadow-md shadow-black/20">
-            {groups.length > 0 && <div className="grid gap-3 border-b border-slate-200 px-4 py-4 sm:grid-cols-2 sm:px-6">
-                <label className="block min-w-0 text-sm font-semibold">
-                    Wave
-                    <select className={selectClass} value={group?.wave_number ?? "manual"}
-                        onChange={event => setGroupId(groups.find(option => String(option.wave_number) === event.target.value)?.id ?? null)}>
-                        {waves.map(([number, name]) => (
-                            <option key={number} value={number}>Wave {number}{name ? ` · ${name}` : ""}</option>
-                        ))}
-                        <option value="manual">Round-only or custom sets</option>
-                    </select>
-                </label>
-                {group && <label className="block min-w-0 text-sm font-semibold">
-                    Group
-                    <select className={selectClass} value={group.id} onChange={event => setGroupId(Number(event.target.value))}>
-                        {groups.filter(option => option.wave_number === group.wave_number).map(option => (
-                            <option key={option.id} value={option.id}>Group {option.number}</option>
-                        ))}
-                    </select>
-                </label>}
+            {groups.length > 0 && <div className="grid gap-3 border-b border-slate-200 px-4 py-4 sm:px-6">
+                <ScrambleFilters groups={groups} group={group} rounds={groupRounds} roundId={round?.id}
+                    onGroupChange={id => { setGroupId(id); setRoundId(undefined); }}
+                    onRoundChange={setRoundId} alternateWave="Round-only or custom sets" />
+                <div className="flex justify-end">
+                    <button type="button" className={secondaryButton} onClick={() => setDownloading(true)}>Download scrambles</button>
+                </div>
             </div>}
-            {group ? <GroupScrambles key={group.id} competitionId={competitionId}
-                rounds={rounds.filter(round => group.roundIds.includes(round.id))} group={group} />
-                : <ManualScrambles competitionId={competitionId} rounds={rounds} />}
+            {group && round && <RoundScrambles key={`${group.id}:${round.id}`} round={round} group={group}
+                path={`/competitions/admin/${competitionId}/rounds/${round.id}/scrambles`} />}
+            {group && !round && <p className="px-4 py-5 text-sm text-slate-600 sm:px-6">This group has no events.</p>}
+            {!group && <ManualScrambles competitionId={competitionId} rounds={rounds} />}
+            {downloading && <ScrambleDownload competitionId={competitionId} groups={groups} rounds={rounds} initialGroup={group}
+                onClose={() => setDownloading(false)} />}
         </div>
     );
 }
 
-function GroupScrambles({ competitionId, rounds, group }: { competitionId: number; rounds: SolveRound[]; group: Group }) {
-    const [roundId, setRoundId] = useState(rounds[0]?.id);
-    const round = rounds.find(option => option.id === roundId) ?? rounds[0];
-    if (!round) return <p className="px-4 py-5 text-sm text-slate-600 sm:px-6">This group has no events.</p>;
+function filenamePart(value: string) {
+    return value.trim().replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-|-$/g, "").slice(0, 90);
+}
 
-    return (
-        <>
-            {rounds.length > 1 && <div className="border-b border-slate-200 px-4 py-3 sm:px-6">
-                <label className="block max-w-md text-sm font-semibold">
-                    Event in this group
-                    <select className={selectClass} value={round.id} onChange={event => setRoundId(Number(event.target.value))}>
-                        {rounds.map(option => <option key={option.id} value={option.id}>
-                            {option.event} · Round {option.number}
-                        </option>)}
-                    </select>
-                </label>
-            </div>}
-            <RoundScrambles key={round.id} round={round} group={group}
-                path={`/competitions/admin/${competitionId}/rounds/${round.id}/scrambles`} />
-        </>
-    );
+function ScrambleDownload({ competitionId, groups, rounds, initialGroup, onClose }: {
+    competitionId: number; groups: ScrambleGroup[]; rounds: SolveRound[]; initialGroup?: ScrambleGroup; onClose: () => void;
+}) {
+    const [groupId, setGroupId] = useState<number | null>(initialGroup?.id ?? null);
+    const [roundId, setRoundId] = useState<number>();
+    const [saving, setSaving] = useState(false);
+    const [error, setError] = useState("");
+    const group = groups.find(option => option.id === groupId);
+    const groupRounds = rounds.filter(round => group?.roundIds.includes(round.id));
+    const round = groupRounds.find(option => option.id === roundId);
+
+    async function download(event: FormEvent<HTMLFormElement>) {
+        event.preventDefault();
+        if (saving) return;
+        setSaving(true);
+        setError("");
+        const query = new URLSearchParams();
+        if (group) query.set("group", String(group.id));
+        if (round) query.set("round_id", String(round.id));
+        const suffix = query.size ? `?${query}` : "";
+        try {
+            const [data, { downloadScramblePdf }] = await Promise.all([
+                apiFetch(`/competitions/admin/${competitionId}/grouping/scrambles/export${suffix}`, { cache: "no-store" }) as Promise<ScrambleExport>,
+                import("./scramblePdf"),
+            ]);
+            if (!data.groups.length) {
+                setError("There are no saved scramble sets for this selection.");
+                return;
+            }
+            const name = filenamePart(data.competition_name) || "competition";
+            const scope = group ? `wave-${data.groups[0].wave_number}-group-${data.groups[0].number}` : "all-groups";
+            const eventScope = round ? `-${filenamePart(round.event)}-round-${round.number}` : "";
+            await downloadScramblePdf(data, `${name}-${scope}${eventScope}-scrambles.pdf`);
+            onClose();
+        } catch (failure) {
+            setError(roundRequestError(failure, "Could not download the scramble PDF."));
+        } finally {
+            setSaving(false);
+        }
+    }
+
+    return <AdminEditDialog title="Download scrambles" size="wide" onClose={onClose} onSubmit={download} saving={saving} error={error}
+        submitLabel="Download PDF" savingLabel="Preparing PDF…" description="The PDF includes the saved main and extra scrambles for your selection.">
+        <ScrambleFilters groups={groups} group={group} rounds={groupRounds} roundId={round?.id} allowAllEvents
+            onGroupChange={id => { setGroupId(id); setRoundId(undefined); setError(""); }}
+            onRoundChange={id => { setRoundId(id); setError(""); }} alternateWave="All waves and groups" />
+    </AdminEditDialog>;
 }
 
 function ManualScrambles({ competitionId, rounds }: { competitionId: number; rounds: SolveRound[] }) {
