@@ -1,0 +1,35 @@
+@media screen and (min-width: 64rem) {
+    .split {
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        gap: 0.5rem;
+    }
+
+    .split > section:first-child {
+        grid-column: span 3;
+    }
+
+    .split > section:last-child > ol {
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    @supports (grid-template-rows: subgrid) {
+        .split {
+            grid-template-rows: auto repeat(var(--scramble-rows), 1fr);
+        }
+
+        .split > section {
+            display: grid;
+            grid-row: 1 / -1;
+            grid-template-rows: subgrid;
+        }
+
+        .split > section > h3 {
+            margin-bottom: 0;
+        }
+
+        .split > section > ol {
+            grid-row: 2 / -1;
+            grid-template-rows: subgrid;
+        }
+    }
+}

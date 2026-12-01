@@ -8,6 +8,7 @@
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);
+  --color-admin-button-hover: color-mix(in oklab, var(--color-orange-300) 65%, var(--color-orange-200));
   --font-sans: var(--font-geist-sans);
   --font-mono: var(--font-geist-mono);
 }
@@ -26,6 +27,17 @@ body {
 
 * {
   font-family: var(--font-roboto-mono), monospace;
+}
+
+@media print {
+  body:has([data-competition-print]) > :is(header, footer) {
+    display: none;
+  }
+
+  body:has([data-competition-print]) > main {
+    display: block;
+    background: white;
+  }
 }
 
 
