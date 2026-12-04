@@ -2,9 +2,9 @@ import type { OfferedRound } from "@/lib/grouping";
 
 export type Attendee = { id: number; display_name: string; is_present: boolean };
 export type Assignment = { attendee_id: number } & (
-    | { role: "solver"; round_id: number; station: number | null; did_not_run: boolean }
-    | { role: "judge"; round_id: null; station: null }
-    | { role: "scrambler"; round_id: null; round_ids: number[]; station: null }
+    | { role: "solver"; round_id: number; did_not_run: boolean }
+    | { role: "judge"; round_id: null }
+    | { role: "scrambler"; round_id: null; round_ids: number[] }
 );
 export type Group = {
     id: number;
@@ -32,6 +32,11 @@ export function groupScrambleRoundIds(wave: Wave, group: Group) {
     const solverRounds = group.assignments.filter(assignment => assignment.role === "solver").map(assignment => assignment.round_id);
     const roundIds = group.assignments.length ? solverRounds : wave.round_ids;
     return [...new Set([...roundIds, ...group.scramble_round_ids])];
+}
+
+export function groupSolvers(group: Group | undefined, personLabel: (id: number) => string) {
+    return (group?.assignments ?? []).filter(item => item.role === "solver")
+        .sort((left, right) => personLabel(left.attendee_id).localeCompare(personLabel(right.attendee_id)));
 }
 
 export type GroupingData = {

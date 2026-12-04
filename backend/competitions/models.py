@@ -7,7 +7,7 @@ from django.dispatch import receiver
 from .services.competitor_service import SolveService
 
 
-# Stores a competitor's name, school ID, and grade across competitions.
+# Stores a competitor's name and school ID across competitions.
 class Competitor(models.Model):
     first_name = models.CharField(max_length=255,
                                   db_index=True)
@@ -15,7 +15,6 @@ class Competitor(models.Model):
                                   db_index=True)
     school_id = models.CharField(max_length=255,
                                      db_index=True)
-    grade = models.SmallIntegerField(db_index=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -240,20 +239,17 @@ class GroupAssignment(models.Model):
     scramble_rounds = models.ManyToManyField(CompetitionRound, related_name="scrambler_assignments", blank=True)
     attendee = models.ForeignKey(CompetitionAttendance, on_delete=models.CASCADE, related_name="group_assignments")
     role = models.CharField(max_length=10, choices=Role.choices)
-    station_number = models.PositiveSmallIntegerField(null=True, blank=True, validators=[MinValueValidator(1)])
     did_not_run = models.BooleanField(default=False, db_default=False)
 
     class Meta:
         constraints = [
             models.UniqueConstraint(fields=["group", "attendee"], name="unique_group_assignment_person"),
-            models.UniqueConstraint(fields=["group", "role", "station_number"], name="unique_group_role_per_station"),
             models.CheckConstraint(condition=models.Q(did_not_run=False) | models.Q(role="solver"),
                                    name="only_solvers_can_miss_group"),
             models.CheckConstraint(
-                condition=models.Q(role__in=("judge", "scrambler"), competition_round__isnull=True, station_number__isnull=True)
-                | (models.Q(role="solver", competition_round__isnull=False)
-                   & (models.Q(station_number__isnull=True) | models.Q(station_number__gt=0))),
-                name="assignment_round_and_station_match_role",
+                condition=models.Q(role__in=("judge", "scrambler"), competition_round__isnull=True)
+                | models.Q(role="solver", competition_round__isnull=False),
+                name="assignment_round_matches_role",
             ),
         ]
 

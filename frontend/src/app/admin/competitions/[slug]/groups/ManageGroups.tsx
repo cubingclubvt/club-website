@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { ApiError, apiBodyFetch, apiFetch } from "@/lib/api";
 import { checkInPath, roundLabel, waveLabel } from "@/lib/grouping";
+import { generateGroupScrambles, scrambleGenerationWarning } from "@/lib/groupScrambleGeneration";
 import {
     AttendeeEditor, ConfirmGroupingChange, ConfirmGroupProgress, groupingError, JudgeEditor, LateEntryEditor,
     ScramblerEditor, ShareCheckIn, WaveEditor,
@@ -25,7 +26,6 @@ type Dialog =
     | { kind: "late"; entry: Entry }
     | { kind: "judge"; waveId: number; groupId: number; previousAttendeeId: number; version: number };
 
-type ScrambleResult = { created: number; remaining: boolean; unsupported: string[]; failed: string[] };
 const rosterAction = "min-h-8 rounded-sm border border-slate-300 bg-white px-2 py-1 text-xs font-semibold hover:bg-slate-100 disabled:opacity-60";
 
 export default function ManageGroups({ competitionId, slug, initial, requestedGroup }: {
@@ -48,7 +48,7 @@ export default function ManageGroups({ competitionId, slug, initial, requestedGr
     const [error, setError] = useState("");
     const [notice, setNotice] = useState("");
     const [refreshError, setRefreshError] = useState("");
-    const [preparing, setPreparing] = useState(false);
+    const [scrambleProgress, setScrambleProgress] = useState<number | null>(null);
     const [scrambleNotice, setScrambleNotice] = useState("");
     const [scrambleError, setScrambleError] = useState("");
     const [generation, setGeneration] = useState<GenerationReport>();
@@ -101,7 +101,7 @@ export default function ManageGroups({ competitionId, slug, initial, requestedGr
         }
     }
     const approvedPeople = new Set(data.scrambler_approvals.map(approval => approval.attendee_id));
-    const success = [notice, tab === "groups" && !preparing ? scrambleNotice : ""].filter(Boolean).join(" ");
+    const success = [notice, tab === "groups" && scrambleProgress === null ? scrambleNotice : ""].filter(Boolean).join(" ");
 
     useEffect(() => {
         let active = true;
@@ -174,30 +174,13 @@ export default function ManageGroups({ competitionId, slug, initial, requestedGr
     }
 
     async function prepareScrambles() {
-        setPreparing(true);
+        setScrambleProgress(0);
         setScrambleNotice("");
         setScrambleError("");
-        let total = 0;
         try {
-            let result: ScrambleResult;
-            do {
-                const response = await fetch(`/api/grouping/${competitionId}/scrambles`, { method: "POST" });
-                const value = await response.json();
-                if (!response.ok) throw new ApiError(response.status, value);
-                result = value;
-                total += result.created;
-            } while (result.remaining && result.created > 0 && result.failed.length === 0);
-            if (result.failed.length || result.remaining) {
-                setScrambleError(result.failed.length
-                    ? `Could not finish scramble generation for ${result.failed.join(", ")}. Retry the missing sets.`
-                    : "Some sets are still missing. Retry the missing sets.");
-            }
-            if (result.unsupported.length) {
-                setScrambleError(previous => [
-                    previous, `Enter scramble sets for ${result.unsupported.join(", ")} in Manage scrambles.`,
-                ].filter(Boolean).join(" "));
-            }
-            if (total) setScrambleNotice(`${total} scramble ${total === 1 ? "set" : "sets"} generated.`);
+            const result = await generateGroupScrambles(competitionId, setScrambleProgress);
+            setScrambleError(scrambleGenerationWarning(result));
+            if (result.created) setScrambleNotice(`${result.created} scramble ${result.created === 1 ? "set" : "sets"} generated.`);
         } catch (failure) {
             setScrambleError(groupingError(failure, "Could not generate scrambles. Retry the missing sets."));
         } finally {
@@ -206,7 +189,7 @@ export default function ManageGroups({ competitionId, slug, initial, requestedGr
             } catch {
                 setRefreshError("Refresh to check which scramble sets were saved.");
             }
-            setPreparing(false);
+            setScrambleProgress(null);
         }
     }
 
@@ -259,10 +242,7 @@ export default function ManageGroups({ competitionId, slug, initial, requestedGr
             {refreshError && <p role="alert" className="rounded-sm bg-red-50 px-4 py-2 text-sm text-red-800">{refreshError}</p>}
             {success && <p role="status" className="rounded-sm bg-emerald-50 px-4 py-2 text-sm text-emerald-900">{success}</p>}
             {error && !dialog && <p role="alert" className="rounded-sm bg-red-50 px-4 py-2 text-sm text-red-800">{error}</p>}
-            {tab === "groups" && preparing && <p role="status" className="rounded-sm bg-slate-50 px-4 py-2 text-sm text-slate-800">
-                Generating scramble sets for upcoming groups…
-            </p>}
-            {tab === "groups" && scrambleError && <p role="alert" className="rounded-sm bg-amber-50 px-4 py-2 text-sm text-amber-900">{scrambleError}</p>}
+            {tab === "groups" && scrambleProgress === null && scrambleError && <p role="alert" className="rounded-sm bg-amber-50 px-4 py-2 text-sm text-amber-900">{scrambleError}</p>}
 
             {tab === "waves" && (
                 <section className={panel} aria-labelledby="wave-heading">
@@ -388,7 +368,7 @@ export default function ManageGroups({ competitionId, slug, initial, requestedGr
                 <p>Add a wave before generating groups.</p>
                 <button type="button" className={primary + " mt-3"} onClick={() => setTab("waves")}>Go to waves</button>
             </section> : <GroupSchedule wave={wave} waves={waves} group={currentGroup} rounds={rounds} people={people}
-                personLabel={personLabel} running={running} saving={saving} preparing={preparing} missingSets={missingSets} slug={slug}
+                personLabel={personLabel} running={running} saving={saving} scrambleProgress={scrambleProgress} missingSets={missingSets} slug={slug}
                 generation={generation?.wave_id === wave.id && generation.version === wave.version ? generation : undefined}
                 onWave={showGroups} onGroup={setGroupId} onGenerate={() => {
                     if (wave.groups.length) open({ kind: "regenerate", wave });

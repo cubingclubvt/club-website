@@ -11,7 +11,7 @@ from django.utils import timezone
 from ortools.sat.python import cp_model
 from rest_framework.test import APIClient
 
-from .models import Competition, Event, GroupAssignment, RoundType, WaveEntry
+from .models import AUTOMATIC_SCRAMBLE_GENERATOR, Competition, CompetitionGroup, Event, GroupAssignment, RoundType, WaveEntry
 
 
 class GroupingTests(TestCase):
@@ -149,11 +149,13 @@ class GroupingTests(TestCase):
         wave = self.generated(wave)
         group, = wave["groups"]
         roles = group["assignments"]
-        solver_seats = {(row["round_id"], row["station"]) for row in roles if row["role"] == "solver"}
+        solvers = [row for row in roles if row["role"] == "solver"]
         judges = [row for row in roles if row["role"] == "judge"]
-        self.assertEqual(len(judges), len(solver_seats))
-        self.assertTrue(all(row["round_id"] is None and row["station"] is None for row in judges))
-        self.assertEqual({station for _, station in solver_seats}, {1, 2})
+        self.assertEqual(len(solvers), wave["station_count"])
+        self.assertEqual(len(judges), len(solvers))
+        self.assertTrue(all(row["round_id"] is None for row in judges))
+        self.assertEqual({row["round_id"] for row in solvers}, {self.round.pk, self.other_round.pk})
+        self.assertTrue(all("station" not in row for row in roles))
         self.assertEqual(len({row["attendee_id"] for row in roles}), 6)
         self.assertEqual(
             {round_id: row["attendee_id"] for row in roles if row["role"] == "scrambler" for round_id in row["round_ids"]},
@@ -349,7 +351,7 @@ class GroupingTests(TestCase):
         for number, solver in enumerate(solvers, start=1):
             group = groups.create(number=number)
             GroupAssignment.objects.create(group=group, attendee_id=solver["id"], competition_round=self.round,
-                                           role=GroupAssignment.Role.SOLVER, station_number=1)
+                                           role=GroupAssignment.Role.SOLVER)
         with patch("competitions.services.grouping_optimizer.solve", return_value=(None, cp_model.UNKNOWN)):
             response = self.command("generate", id=wave["id"], version=wave["version"])
         self.assertEqual(response.status_code, 200, response.json())
@@ -515,7 +517,7 @@ class GroupingTests(TestCase):
         self.assertEqual(locked["assignments"], first["assignments"])
         self.assertEqual(locked["status"], "active")
         self.assertIn(
-            {"attendee_id": judge_id, "round_id": None, "role": "judge", "station": None},
+            {"attendee_id": judge_id, "round_id": None, "role": "judge"},
             enlarged["assignments"],
         )
         self.assertEqual(enlarged["scramble_round_ids"], [self.round.pk])
@@ -632,7 +634,7 @@ class GroupingTests(TestCase):
         group, = wave["groups"]
         self.assertEqual(
             [row for row in group["assignments"] if row["role"] == "judge"],
-            [{"attendee_id": judge["id"], "round_id": None, "station": None, "role": "judge"}],
+            [{"attendee_id": judge["id"], "round_id": None, "role": "judge"}],
         )
         self.attendee("Late solver", wave)
         entry = WaveEntry.objects.get(is_pending=True)
@@ -647,25 +649,32 @@ class GroupingTests(TestCase):
         self.assertEqual([row["attendee_id"] for row in assignments if row["role"] == "judge"], [judge["id"]])
         self.assertEqual(len([row for row in assignments if row["role"] == "solver"]), 3)
 
-    def test_admin_scramble_export_is_ordered_and_scoped_to_requested_group(self):
-        from competitions.models import CompetitionGroup
-
+    def test_admin_scramble_export_filters_by_group_wave_event_and_round(self):
         first = self.wave(number=1, rounds=[self.round.pk, self.other_round.pk])
         second = self.wave(number=2)
+        second_round = self.competition.rounds.create(event=self.first_event, round_type=self.round.round_type, number=2)
+        third = self.wave(number=3, rounds=[second_round.pk])
         first_group = CompetitionGroup.objects.create(wave_id=first["id"], number=1)
         second_group = CompetitionGroup.objects.create(wave_id=second["id"], number=1)
+        third_group = CompetitionGroup.objects.create(wave_id=third["id"], number=1, status=CompetitionGroup.Status.FINISHED)
         self.round.scramble_sets.create(number=1, group=second_group, scrambles=["R"], generator_name="manual")
         self.round.scramble_sets.create(number=2, group=first_group, scrambles=["U"], extra_scrambles=["F"], generator_name="manual")
         self.other_round.scramble_sets.create(number=1, group=first_group, scrambles=["D"], generator_name="manual")
         self.round.scramble_sets.create(number=3, scrambles=["L"], generator_name="manual")
+        second_round.scramble_sets.create(number=1, group=third_group, scrambles=["B"], generator_name="manual")
 
         url = reverse("group_scramble_export", args=[self.competition.pk])
         self.assertIn(self.guest.get(url).status_code, (401, 403))
         groups = self.admin.get(url).json()["groups"]
-        self.assertEqual([(group["wave_number"], group["number"]) for group in groups], [(1, 1), (2, 1)])
+        self.assertEqual([(group["wave_number"], group["number"]) for group in groups], [(1, 1), (2, 1), (3, 1)])
         self.assertEqual([item["event"] for item in groups[0]["sets"]], ["2x2", "3x3"])
         self.assertEqual(groups[0]["sets"][1]["extra_scrambles"], ["F"])
-        self.assertEqual(self.admin.get(url, {"group": second_group.pk}).json()["groups"], groups[1:])
+        self.assertEqual(self.admin.get(url, {"group": second_group.pk}).json()["groups"], groups[1:2])
+        event_groups = self.admin.get(url, {"event": "3x3"}).json()["groups"]
+        self.assertEqual(event_groups, [{**groups[0], "sets": groups[0]["sets"][1:]}, *groups[1:]])
+        self.assertEqual(self.admin.get(url, {"event": "3x3", "wave_id": first["id"]}).json()["groups"], event_groups[:1])
+        self.assertEqual(self.admin.get(url, {"event": "3x3", "round_id": second_round.pk}).json()["groups"], groups[2:])
+        self.assertEqual(self.admin.get(url, {"event": "3x3", "group": first_group.pk}).json()["groups"], event_groups[:1])
         filtered = self.admin.get(url, {"group": first_group.pk, "round_id": self.other_round.pk}).json()["groups"]
         self.assertEqual(filtered, [{**groups[0], "sets": groups[0]["sets"][:1]}])
         self.assertEqual(self.admin.get(url, {"group": second_group.pk, "round_id": self.other_round.pk}).json()["groups"], [])
@@ -725,3 +734,88 @@ class GroupingTests(TestCase):
         result = self.command("group_status", id=group["id"], version=wave["version"], status="finished")
         self.assertEqual(result.status_code, 200, result.json())
         self.assertEqual(self.guest.get(public_path).json()[0]["scrambles"], ["D"] * 3)
+
+    def test_regeneration_replaces_only_eligible_sets_and_is_retry_safe(self):
+        groups = []
+        for number in range(1, 7):
+            wave = self.wave(number=number, scramblers=0, judges=0)
+            self.attendee(f"Solver {number}", wave)
+            group, = self.generated(wave)["groups"]
+            groups.append(group["id"])
+        upcoming, missing, manual, active, finished, starting = groups
+        CompetitionGroup.objects.filter(pk=active).update(status=CompetitionGroup.Status.ACTIVE)
+        CompetitionGroup.objects.filter(pk=finished).update(status=CompetitionGroup.Status.FINISHED)
+        sets = self.round.scramble_sets
+        for number, group_id in enumerate((upcoming, manual, active, finished, starting), start=1):
+            sets.create(number=number, group_id=group_id, scrambles=["R"] * 5, extra_scrambles=["L", "U"],
+                        generator_name="manual" if group_id == manual else AUTOMATIC_SCRAMBLE_GENERATOR,
+                        generated_at=timezone.now())
+        original = sets.get(group_id=upcoming)
+        path = reverse("group_scramble_sets", args=[self.competition.pk])
+        self.assertEqual([job["group_id"] for job in self.admin.get(path).json()["missing"]], [missing])
+        jobs = self.admin.get(path, {"regenerate": "true"}).json()
+        self.assertCountEqual([job["group_id"] for job in jobs["missing"]], [upcoming, missing, starting])
+        self.assertEqual(sets.count(), 5)
+        self.assertEqual(sets.get(group_id=upcoming).scrambles, ["R"] * 5)
+
+        CompetitionGroup.objects.filter(pk=starting).update(status=CompetitionGroup.Status.ACTIVE)
+        payload = {"version": "0.66.1", "regenerate_before": jobs["regenerate_before"], "sets": [
+            {"group_id": group, "round_id": self.round.pk, "scrambles": ["F"] * 5, "extra_scrambles": ["B", "D"]}
+            for group in groups
+        ]}
+        first_batch = {**payload, "sets": [item for item in payload["sets"] if item["group_id"] != missing]}
+        response = self.admin.post(path, first_batch, format="json")
+        self.assertEqual(response.status_code, 200, response.json())
+        self.assertEqual((response.json()["replaced"], response.json()["created"]), (1, 0))
+        self.assertEqual([job["group_id"] for job in response.json()["missing"]], [missing])
+        self.assertEqual(self.admin.get(path, {"regenerate_before": jobs["regenerate_before"]}).json()["missing"],
+                         response.json()["missing"])
+        self.assertEqual(self.admin.post(path, payload, format="json").json(), {"replaced": 0, "created": 1, "missing": []})
+        self.assertEqual(self.admin.post(path, payload, format="json").json(), {"replaced": 0, "created": 0, "missing": []})
+        original.refresh_from_db()
+        self.assertEqual((original.number, original.scrambles, original.extra_scrambles), (1, ["F"] * 5, ["B", "D"]))
+        for protected in (manual, active, finished, starting):
+            self.assertEqual(sets.get(group_id=protected).scrambles, ["R"] * 5)
+
+    def test_scramble_regeneration_filters_apply_to_jobs_and_writes(self):
+        first = self.wave(stations=2, scramblers=0, judges=0, rounds=[self.round.pk, self.other_round.pk])
+        self.attendee("First competitor", first)
+        self.attendee("Second competitor", first, self.other_round.pk)
+        first_group, = self.generated(first)["groups"]
+        second = self.wave(number=2, scramblers=0, judges=0)
+        self.attendee("Third competitor", second)
+        second_group, = self.generated(second)["groups"]
+        first_3x3 = (first_group["id"], self.round.pk)
+        first_2x2 = (first_group["id"], self.other_round.pk)
+        second_3x3 = (second_group["id"], self.round.pk)
+        for number, (group_id, round_id) in enumerate((first_3x3, first_2x2, second_3x3), start=1):
+            self.competition.rounds.get(pk=round_id).scramble_sets.create(
+                number=number, group_id=group_id, scrambles=["R"] * 5, extra_scrambles=["L", "U"],
+                generator_name=AUTOMATIC_SCRAMBLE_GENERATOR, generated_at=timezone.now(),
+            )
+
+        path = reverse("group_scramble_sets", args=[self.competition.pk])
+
+        def jobs_for(**scope):
+            return self.admin.get(path, {"regenerate": "true", **scope}).json()
+
+        for scope, expected in (
+            ({}, [first_3x3, first_2x2, second_3x3]),
+            ({"wave_id": first["id"]}, [first_3x3, first_2x2]),
+            ({"event": "3x3"}, [first_3x3, second_3x3]),
+            ({"wave_id": first["id"], "event": "2x2"}, [first_2x2]),
+            ({"wave_id": second["id"], "event": "2x2"}, []),
+        ):
+            jobs = jobs_for(**scope)
+            self.assertCountEqual([(job["group_id"], job["round_id"]) for job in jobs["missing"]], expected)
+
+        scope = {"wave_id": first["id"], "event": "2x2"}
+        payload = {**scope, "version": "0.66.1", "regenerate_before": jobs_for(**scope)["regenerate_before"], "sets": [
+            {"group_id": group_id, "round_id": round_id, "scrambles": ["F"] * 5, "extra_scrambles": ["B", "D"]}
+            for group_id, round_id in (first_3x3, first_2x2, second_3x3)
+        ]}
+        response = self.admin.post(path, payload, format="json")
+        self.assertEqual(response.json(), {"created": 0, "replaced": 1, "missing": []})
+        self.assertEqual(self.other_round.scramble_sets.get(group_id=first_group["id"]).scrambles, ["F"] * 5)
+        for protected in (first_group, second_group):
+            self.assertEqual(self.round.scramble_sets.get(group_id=protected["id"]).scrambles, ["R"] * 5)

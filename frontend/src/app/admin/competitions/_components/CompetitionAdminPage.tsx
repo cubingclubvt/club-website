@@ -6,13 +6,13 @@ export default function CompetitionAdminPage({ title, competitionName, slug, chi
     competitionName: string;
     slug: string;
     children: ReactNode;
-    wide?: boolean;
+    wide?: boolean | "full";
     backHref?: string;
     backLabel?: string;
 }) {
     return (
-        <div className={`min-h-[75vh] px-5 pb-20 pt-28 text-slate-100 sm:px-10 sm:pt-36 ${wide ? "xl:px-32" : ""}`}>
-            <div className={`mx-auto ${wide ? "max-w-6xl" : "max-w-4xl"}`}>
+        <div className={`min-h-[75vh] px-5 pb-20 pt-28 text-slate-100 sm:pt-36 ${wide === "full" ? "sm:px-6" : "sm:px-10"} ${wide === true ? "xl:px-32" : ""}`}>
+            <div className={`mx-auto ${wide === "full" ? "max-w-[100rem]" : wide ? "max-w-6xl" : "max-w-4xl"}`}>
                 <AdminHeadingRow backHref={backHref ?? `/admin/competitions/${encodeURIComponent(slug)}`} backLabel={backLabel}>
                     <h1 className="text-3xl font-semibold tracking-tight sm:text-5xl">{title}</h1>
                 </AdminHeadingRow>

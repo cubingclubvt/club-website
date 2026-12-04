@@ -7,7 +7,7 @@ import { ApiError, apiBodyFetch } from "@/lib/api";
 import { checkInPath, roundLabel, waveLabel, type CheckInEntry } from "@/lib/grouping";
 import AdminEditDialog from "../../../_components/AdminEditDialog";
 import { adminRequestError, fieldErrorMessage } from "../../../_components/formErrors";
-import { field, rosterLabels, secondary, type Attendee, type Entry, type Group, type GroupingCommand, type GroupingData, type ProgressAction, type Wave } from "./groupingTypes";
+import { field, groupSolvers, rosterLabels, secondary, type Attendee, type Entry, type Group, type GroupingCommand, type GroupingData, type ProgressAction, type Wave } from "./groupingTypes";
 
 type DialogProps = { close: () => void; change: GroupingCommand; saving: boolean; error: string };
 
@@ -39,7 +39,7 @@ export function ConfirmGroupProgress({ group, wave, progress, people, personLabe
     const outOfOrder = earlier.length > 0;
     const label = starting ? (outOfOrder ? "Start out of order" : "Start group") : recordFinished ? "Record as finished" : "Finish group";
     const action = recordFinished ? { action: progress } : { action: "group_status", status: progress };
-    const solvers = group.assignments.filter(item => item.role === "solver").sort((a, b) => (a.station ?? 0) - (b.station ?? 0));
+    const solvers = groupSolvers(group, personLabel);
     const [noShows, setNoShows] = useState(() => solvers.filter(item => people.get(item.attendee_id)?.is_present === false)
         .map(item => item.attendee_id));
     return <ConfirmGroupingChange {...dialogProps}

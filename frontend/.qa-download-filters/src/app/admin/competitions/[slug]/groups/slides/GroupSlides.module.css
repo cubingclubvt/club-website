@@ -1,0 +1,191 @@
+.frame {
+    container-type: inline-size;
+}
+
+.projected {
+    width: min(100%, calc((100dvh - 9rem) * 16 / 9));
+}
+
+.slide {
+    --slide-rule: #405469;
+    --slide-muted: #c2cfde;
+    --slide-accent: #fdba74;
+    display: grid;
+    grid-template-rows: auto minmax(0, 1fr);
+    gap: 2cqw;
+    aspect-ratio: 16 / 9;
+    min-height: 0;
+    overflow: hidden;
+    padding: 2.5cqw 3.2cqw;
+    border: 1px solid var(--slide-rule);
+    background: #18283c;
+    color: #f8fafc;
+}
+
+.deck, .deck * {
+    font-family: var(--font-roboto-mono), monospace;
+}
+
+.slideHeader {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 2cqw;
+    padding-bottom: 1.4cqw;
+    border-bottom: max(1px, 0.22cqw) solid var(--slide-accent);
+}
+
+.eventTitle {
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.competitionName {
+    margin-bottom: 0.5cqw;
+    color: var(--slide-muted);
+    font-size: 1.46cqw;
+    font-weight: 500;
+}
+
+.eventTitle h1 {
+    font-size: 3.9cqw;
+    font-weight: 700;
+    letter-spacing: -0.045em;
+    line-height: 1.06;
+}
+
+.mixedEvents {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.35cqw 1.3cqw;
+    margin-top: 0.8cqw;
+    color: var(--slide-muted);
+    font-size: 1.55cqw;
+}
+
+.mixedEvents li {
+    padding-right: 1.3cqw;
+    border-right: 1px solid var(--slide-rule);
+}
+
+.mixedEvents li:last-child {
+    padding-right: 0;
+    border-right: none;
+}
+
+.groupNumber {
+    flex-shrink: 0;
+    padding: 0.25cqw 0.8cqw;
+    border: 1px solid var(--slide-rule);
+    background: #21344a;
+    color: var(--slide-accent);
+    font-size: 2.14cqw;
+    font-weight: 700;
+}
+
+.roles {
+    display: grid;
+    min-height: 0;
+    grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr) minmax(0, 1fr);
+    align-items: start;
+    gap: 2.3cqw;
+}
+
+.role {
+    display: grid;
+    grid-template-rows: auto minmax(0, 1fr);
+    min-height: 0;
+    max-height: 100%;
+}
+
+.role + .role {
+    padding-left: 2cqw;
+    border-left: 1px solid var(--slide-rule);
+}
+
+.role h2 {
+    padding-bottom: 0.6cqw;
+    border-bottom: 1px solid var(--slide-rule);
+    color: var(--slide-accent);
+    font-size: 2.05cqw;
+    font-weight: 700;
+    line-height: 1.2;
+}
+
+.role ul {
+    min-height: 0;
+    overflow-y: auto;
+}
+
+.twoColumns {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-rows: repeat(var(--roster-rows), auto);
+    grid-auto-flow: column;
+    align-content: start;
+    column-gap: 1cqw;
+}
+
+.role li {
+    padding-block: calc(0.38cqw * var(--roster-scale));
+    overflow-wrap: anywhere;
+    font-size: calc(1.85cqw * var(--roster-scale));
+    font-weight: 550;
+    line-height: 1.25;
+}
+
+.role li + li {
+    border-top: 1px solid #30465d;
+}
+
+.note, .empty {
+    font-size: calc(1.38cqw * var(--roster-scale));
+    font-weight: 500;
+}
+
+.empty, .note {
+    color: var(--slide-muted);
+}
+
+.note {
+    display: block;
+    margin-top: 0.25cqw;
+    line-height: 1.15;
+}
+
+.absent {
+    color: var(--slide-accent);
+}
+
+.empty {
+    margin-top: 0.85cqw;
+}
+
+@page competition-group-slide {
+    size: landscape;
+    margin: 0.35in;
+}
+
+@media print {
+    .paper {
+        page: competition-group-slide;
+    }
+
+    .slide {
+        grid-template-rows: auto 1fr;
+        overflow: visible;
+        print-color-adjust: exact;
+    }
+
+    .role {
+        max-height: none;
+    }
+
+    .role ul {
+        overflow: visible;
+    }
+
+    .role li {
+        break-inside: avoid;
+    }
+}

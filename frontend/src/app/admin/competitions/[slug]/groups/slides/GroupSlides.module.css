@@ -138,18 +138,12 @@
     border-top: 1px solid #30465d;
 }
 
-.solver {
-    display: grid;
-    grid-template-columns: 3cqw minmax(0, 1fr);
-    gap: 0.5cqw;
-}
-
-.station, .note, .empty {
+.note, .empty {
     font-size: calc(1.38cqw * var(--roster-scale));
     font-weight: 500;
 }
 
-.station, .empty, .note {
+.empty, .note {
     color: var(--slide-muted);
 }
 

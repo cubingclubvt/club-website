@@ -10,7 +10,6 @@ const DJANGO_API_BASE_URL = 'http://127.0.0.1:8000';
 export async function POST(request: Request) {
     try {
         // 1. Read the request body from the Next.js frontend
-        // The frontend will send JSON data (first_name, last_name, grade)
         const requestBody = await request.json();
         console.log('Received POST request body from frontend:', requestBody);
 

@@ -13,8 +13,8 @@ export default async function ManageScramblesPage({ params, searchParams }: {
     const grouping: GroupingData | null = competition.id !== null && competition.solveRounds.length
         ? await adminCompetitionFetch(`${competition.id}/grouping`) : null;
     const groups: ScrambleGroup[] = grouping?.waves.flatMap(wave => wave.groups.map(item => ({
-        id: item.id, number: item.number, wave_number: wave.number, wave_name: wave.name,
-        roundIds: groupScrambleRoundIds(wave, item),
+        id: item.id, number: item.number, waveId: wave.id, wave_number: wave.number, wave_name: wave.name,
+        roundIds: groupScrambleRoundIds(wave, item), status: item.status,
     }))) ?? [];
     const defaultGroup = grouping?.waves.flatMap(wave => wave.groups).find(item => item.status === "active")?.id;
     const requestedGroup = typeof group === "string" ? group : undefined;
@@ -24,7 +24,7 @@ export default async function ManageScramblesPage({ params, searchParams }: {
     const groupPage = `/admin/competitions/${encodeURIComponent(slug)}/groups${linkedGroup ? `?group=${linkedGroup.id}` : ""}`;
 
     return (
-        <CompetitionAdminPage title="Manage scrambles" competitionName={competition.name} slug={slug} wide
+        <CompetitionAdminPage title="Manage scrambles" competitionName={competition.name} slug={slug} wide="full"
             backHref={returnToGroups ? groupPage : undefined} backLabel={returnToGroups ? "Back to grouping" : undefined}>
             {competition.id !== null && competition.solveRounds.length > 0
                 ? <ManageScrambles key={initialGroup ?? "default"} competitionId={competition.id} rounds={competition.solveRounds}

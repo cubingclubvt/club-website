@@ -1,23 +1,15 @@
 from .solve_service import SolveService
 from collections import defaultdict
 from collections import OrderedDict
+from django.db.models import Max, Min
 class CompetitorService:
     @staticmethod
-    # def get_best_single(competitor):
-    #     # logic to compute best single
-    #     return SolveService.format_solve_time(competitor.solves.filter(solve_time__isnull=False).order_by('solve_time').first().solve_time) 
-
-    @staticmethod
-    def get_first_competition_date(competitor):
-        competitions = (competitor.solves.published()
-                        .select_related('competition_round__competition')
-                        .values_list('competition_round__competition__start_time', flat = True)
-                        .distinct())
-
-        if not competitions:
-            return None 
-        earliest_date = min(competitions)
-        return earliest_date.strftime("%m/%d/%y")
+    def get_competition_date(competitor, *, latest=False):
+        date_boundary = Max if latest else Min
+        date = competitor.solves.published().aggregate(
+            date=date_boundary('competition_round__competition__start_time'),
+        )['date']
+        return date.strftime('%m/%d/%y') if date else None
 
     @staticmethod
     def get_num_competitions(competitor):

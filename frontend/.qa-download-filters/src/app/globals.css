@@ -1,0 +1,82 @@
+@import "tailwindcss";
+
+:root {
+  --background: #ffffff;
+  --foreground: #171717;
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-admin-button-hover: color-mix(in oklab, var(--color-orange-300) 65%, var(--color-orange-200));
+  --font-sans: var(--font-geist-sans);
+  --font-mono: var(--font-geist-mono);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --background: #0a0a0a;
+    --foreground: #ededed;
+  }
+}
+
+body {
+  background: var(--background);
+  color: var(--foreground);
+}
+
+* {
+  font-family: var(--font-roboto-mono), monospace;
+}
+
+@media print {
+  body:has([data-competition-print]) > :is(header, footer) {
+    display: none;
+  }
+
+  body:has([data-competition-print]) > main {
+    display: block;
+    background: white;
+  }
+}
+
+
+
+
+
+
+.link {
+  text-decoration: none;
+  position: relative;
+  transition: color 0.2s ease;
+}
+
+.link::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  bottom: -2px;
+  width: 100%;
+  height: 2px;
+  background-color: #ff7c1f;
+  transform: scaleX(0);
+  transform-origin: left;
+  transition: transform 0.25s ease;
+}
+
+/* This allows you to use link styling, without the underline. For instance, this is used for the small screen hamburger menu */
+.link--no-underline::after {
+  content:none;
+}
+
+.link:hover {
+  color: #ff8442; 
+}
+
+.link:hover::after {
+  transform: scaleX(1);
+}
+
+.link--orange {
+  color: #ff9c56; 
+}

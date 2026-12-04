@@ -1,17 +1,19 @@
 "use client";
 
 import { useEffect, useState, type FormEvent } from "react";
-import { apiBodyFetch, apiFetch } from "@/lib/api";
-import { roundLabel } from "@/lib/grouping";
+import { ApiError, apiBodyFetch, apiFetch } from "@/lib/api";
+import { roundLabel, waveLabel } from "@/lib/grouping";
+import { generateGroupScrambles, scrambleGenerationWarning, type ScrambleRegenerationScope } from "@/lib/groupScrambleGeneration";
 import AdminEditDialog from "../../../_components/AdminEditDialog";
 import CompetitionRoundPicker from "../../_components/CompetitionRoundPicker";
 import roundRequestError from "../../_lib/roundRequestError";
 import type { SolveRound } from "../../_lib/solves";
+import type { Group as ScheduledGroup } from "../groups/groupingTypes";
 import ScrambleSheet from "./ScrambleSheet";
 import type { ScrambleExport } from "./scramblePdf";
 
 type Group = { id: number; number: number; wave_number: number; wave_name: string };
-export type ScrambleGroup = Group & { roundIds: number[] };
+export type ScrambleGroup = Group & { waveId: number; roundIds: number[]; status: ScheduledGroup["status"] };
 type ScrambleSet = {
     id: number;
     number: number;
@@ -31,6 +33,10 @@ function groupLabel(group: Group) {
     return `Wave ${group.wave_number}${group.wave_name ? ` (${group.wave_name})` : ""} · Group ${group.number}`;
 }
 
+function scrambleWaves(groups: ScrambleGroup[]) {
+    return new Map(groups.map(group => [group.waveId, waveLabel({ number: group.wave_number, name: group.wave_name })]));
+}
+
 function assignmentLabel(set: ScrambleSet, groups: Group[]) {
     if (set.group_id === null) return set.group_label || "Round only";
     const group = groups.find(option => option.id === set.group_id);
@@ -42,10 +48,9 @@ function assignmentFilter(set: ScrambleSet) {
     return set.group_label ? `custom-${set.id}` : "round";
 }
 
-function ScrambleFilters({ groups, group, rounds, roundId, onGroupChange, onRoundChange, alternateWave, allowAllEvents = false }: {
+function ScrambleViewFilters({ groups, group, rounds, roundId, onGroupChange, onRoundChange }: {
     groups: ScrambleGroup[]; group?: ScrambleGroup; rounds: SolveRound[]; roundId?: number;
     onGroupChange: (id: number | null) => void; onRoundChange: (id: number | undefined) => void;
-    alternateWave: string; allowAllEvents?: boolean;
 }) {
     const waves = [...new Map(groups.map(option => [option.wave_number, option.wave_name]))];
     const groupOptions = group ? groups.filter(option => option.wave_number === group.wave_number) : [];
@@ -59,20 +64,19 @@ function ScrambleFilters({ groups, group, rounds, roundId, onGroupChange, onRoun
                 {waves.map(([number, name]) => (
                     <option key={number} value={number}>Wave {number}{name ? ` · ${name}` : ""}</option>
                 ))}
-                <option value="">{alternateWave}</option>
+                <option value="">Round-only or custom sets</option>
             </select>
         </label>
-        {(group || allowAllEvents) && <label className="block min-w-0 text-sm font-semibold">Group
-            <select className={filterClass} value={group?.id ?? ""} disabled={!group}
+        {group && <label className="block min-w-0 text-sm font-semibold">Group
+            <select className={filterClass} value={group.id}
                 onChange={event => onGroupChange(Number(event.target.value))}>
-                {!group && <option value="">All groups</option>}
                 {groupOptions.map(option => <option key={option.id} value={option.id}>Group {option.number}</option>)}
             </select>
         </label>}
-        {(group || allowAllEvents) && <label className="block min-w-0 text-sm font-semibold">Event
+        {group && <label className="block min-w-0 text-sm font-semibold">Event
             <select className={filterClass} value={roundId ?? ""} disabled={!rounds.length}
                 onChange={event => onRoundChange(Number(event.target.value) || undefined)}>
-                {allowAllEvents ? <option value="">All events</option> : !rounds.length && <option value="">No events</option>}
+                {!rounds.length && <option value="">No events</option>}
                 {rounds.map(round => <option key={round.id} value={round.id}>{roundLabel(round)}</option>)}
             </select>
         </label>}
@@ -85,44 +89,136 @@ export default function ManageScrambles({ competitionId, rounds, groups, initial
     const [groupId, setGroupId] = useState<number | null>(initialGroup ?? groups[0]?.id ?? null);
     const [roundId, setRoundId] = useState<number>();
     const [downloading, setDownloading] = useState(false);
+    const [confirmRegenerate, setConfirmRegenerate] = useState(false);
+    const [progress, setProgress] = useState<number | null>(null);
+    const [revision, setRevision] = useState(0);
+    const [notice, setNotice] = useState("");
+    const [generationError, setGenerationError] = useState("");
     const group = groups.find(option => option.id === groupId);
     const groupRounds = rounds.filter(round => group?.roundIds.includes(round.id));
     const round = groupRounds.find(option => option.id === roundId) ?? groupRounds[0];
+    const upcomingGroups = groups.filter(option => option.status === "upcoming" && option.roundIds.length > 0);
+
+    async function regenerate(scope: ScrambleRegenerationScope) {
+        if (progress !== null) return;
+        setProgress(0);
+        setNotice("");
+        setGenerationError("");
+        try {
+            const result = await generateGroupScrambles(competitionId, setProgress, scope);
+            const saved = result.created + result.replaced;
+            const warning = scrambleGenerationWarning(result);
+            setGenerationError(warning);
+            if (saved) setNotice(`${saved} scramble ${saved === 1 ? "set" : "sets"} saved for the selected upcoming groups.`);
+            else if (!warning) setNotice("There are no upcoming scramble sets to regenerate for this selection.");
+        } catch (failure) {
+            setGenerationError(roundRequestError(failure, "Could not finish regenerating the scramble sets. Try again."));
+        } finally {
+            setRevision(previous => previous + 1);
+            setProgress(null);
+            setConfirmRegenerate(false);
+        }
+    }
 
     return (
         <div className="overflow-hidden rounded-md border border-slate-200 bg-slate-50 text-slate-900 shadow-md shadow-black/20">
-            {groups.length > 0 && <div className="grid gap-3 border-b border-slate-200 px-4 py-4 sm:px-6">
-                <ScrambleFilters groups={groups} group={group} rounds={groupRounds} roundId={round?.id}
-                    onGroupChange={id => { setGroupId(id); setRoundId(undefined); }}
-                    onRoundChange={setRoundId} alternateWave="Round-only or custom sets" />
-                <div className="flex justify-end">
-                    <button type="button" className={secondaryButton} onClick={() => setDownloading(true)}>Download scrambles</button>
+            {groups.length > 0 && <div className="flex flex-col gap-3 border-b border-slate-200 px-4 py-4 sm:px-6 lg:flex-row lg:items-end">
+                <div className="min-w-0 flex-1">
+                    <ScrambleViewFilters groups={groups} group={group} rounds={groupRounds} roundId={round?.id}
+                        onGroupChange={id => { setGroupId(id); setRoundId(undefined); }}
+                        onRoundChange={setRoundId} />
+                </div>
+                <div className="flex flex-wrap justify-end gap-2 self-end">
+                    {upcomingGroups.length > 0 && <button type="button" className={secondaryButton} onClick={() => setConfirmRegenerate(true)}>
+                        Regenerate scrambles
+                    </button>}
+                    <button type="button" className={`${secondaryButton} whitespace-nowrap`} onClick={() => setDownloading(true)}>
+                        Download scrambles
+                    </button>
                 </div>
             </div>}
-            {group && round && <RoundScrambles key={`${group.id}:${round.id}`} round={round} group={group}
+            {groups.length > 0 && groups.every(option => option.status !== "upcoming") && <p className="px-4 pt-3 text-sm text-slate-700 sm:px-6">
+                All groups are in progress or finished. Their scrambles can’t be regenerated.
+            </p>}
+            {notice && <p role="status" className="px-4 pt-3 text-sm text-emerald-800 sm:px-6">{notice}</p>}
+            {generationError && <p role="alert" className="px-4 pt-3 text-sm text-amber-900 sm:px-6">{generationError}</p>}
+            {group && round && <RoundScrambles key={`${group.id}:${round.id}:${revision}`} round={round} group={group}
                 path={`/competitions/admin/${competitionId}/rounds/${round.id}/scrambles`} />}
             {group && !round && <p className="px-4 py-5 text-sm text-slate-600 sm:px-6">This group has no events.</p>}
             {!group && <ManualScrambles competitionId={competitionId} rounds={rounds} />}
-            {downloading && <ScrambleDownload competitionId={competitionId} groups={groups} rounds={rounds} initialGroup={group}
+            {downloading && <ScrambleDownload competitionId={competitionId} groups={groups} rounds={rounds}
                 onClose={() => setDownloading(false)} />}
+            {confirmRegenerate && <RegenerateScramblesDialog groups={upcomingGroups} rounds={rounds} progress={progress}
+                onRegenerate={regenerate} onClose={() => setConfirmRegenerate(false)} />}
         </div>
     );
+}
+
+function RegenerateScramblesDialog({ groups, rounds, progress, onRegenerate, onClose }: {
+    groups: ScrambleGroup[]; rounds: SolveRound[]; progress: number | null;
+    onRegenerate: (scope: ScrambleRegenerationScope) => void; onClose: () => void;
+}) {
+    const [waveId, setWaveId] = useState<number>();
+    const [event, setEvent] = useState("");
+    const waves = scrambleWaves(groups);
+    const upcomingRoundIds = new Set(groups.flatMap(group => group.roundIds));
+    const events = [...new Set(rounds.filter(round => upcomingRoundIds.has(round.id)).map(round => round.event))];
+    const selectedRoundIds = new Set(rounds.filter(round => !event || round.event === event).map(round => round.id));
+    const matches = groups.some(group => (waveId === undefined || group.waveId === waveId)
+        && group.roundIds.some(id => selectedRoundIds.has(id)));
+
+    return <AdminEditDialog title="Regenerate upcoming scrambles" onClose={onClose} saving={progress !== null}
+        disabled={!matches} destructive size="medium" submitLabel="Regenerate scrambles" savingLabel="Regenerating…"
+        onSubmit={submit => { submit.preventDefault(); if (matches && progress === null) onRegenerate({ waveId, event: event || undefined }); }}>
+        <div className="grid gap-3 sm:grid-cols-2">
+            <label className="min-w-0 text-sm font-semibold">Wave
+                <select className={selectClass} value={waveId ?? ""} onChange={change => setWaveId(Number(change.target.value) || undefined)}>
+                    <option value="">All waves</option>
+                    {[...waves].map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+                </select>
+            </label>
+            <label className="min-w-0 text-sm font-semibold">Event
+                <select className={selectClass} value={event} onChange={change => setEvent(change.target.value)}>
+                    <option value="">All events</option>
+                    {events.map(name => <option key={name} value={name}>{name}</option>)}
+                </select>
+            </label>
+        </div>
+        <p className="mt-4 text-sm font-semibold">You can’t regenerate scrambles for groups in progress or already finished.</p>
+        <p className="mt-2 text-sm">This replaces generated sets and fills missing sets for the selected upcoming groups.
+            PDFs or printouts of the replaced sets will be out of date.</p>
+        {!matches && <p role="status" className="mt-3 text-sm text-amber-900">No upcoming groups match the selected wave and event.</p>}
+        {progress !== null && <p role="status" className="mt-3 text-sm font-semibold">
+            {progress > 0 ? `${progress} ${progress === 1 ? "set" : "sets"} saved so far.` : "Generating new scrambles…"}
+        </p>}
+    </AdminEditDialog>;
 }
 
 function filenamePart(value: string) {
     return value.trim().replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-|-$/g, "").slice(0, 90);
 }
 
-function ScrambleDownload({ competitionId, groups, rounds, initialGroup, onClose }: {
-    competitionId: number; groups: ScrambleGroup[]; rounds: SolveRound[]; initialGroup?: ScrambleGroup; onClose: () => void;
+function ScrambleDownload({ competitionId, groups, rounds, onClose }: {
+    competitionId: number; groups: ScrambleGroup[]; rounds: SolveRound[]; onClose: () => void;
 }) {
-    const [groupId, setGroupId] = useState<number | null>(initialGroup?.id ?? null);
+    const [waveId, setWaveId] = useState<number>();
+    const [groupId, setGroupId] = useState<number>();
+    const [eventName, setEventName] = useState("");
     const [roundId, setRoundId] = useState<number>();
     const [saving, setSaving] = useState(false);
     const [error, setError] = useState("");
     const group = groups.find(option => option.id === groupId);
-    const groupRounds = rounds.filter(round => group?.roundIds.includes(round.id));
-    const round = groupRounds.find(option => option.id === roundId);
+    const scopedGroups = group ? [group] : groups.filter(option => waveId === undefined || option.waveId === waveId);
+    const availableRoundIds = new Set(scopedGroups.flatMap(option => option.roundIds));
+    const availableRounds = rounds.filter(round => availableRoundIds.has(round.id));
+    const events = [...new Set(availableRounds.map(round => round.event))];
+    const eventRounds = availableRounds.filter(round => round.event === eventName);
+    const round = eventRounds.find(option => option.id === roundId);
+    const selectedRoundIds = new Set(rounds.filter(option => option.event === eventName && (roundId === undefined || option.id === roundId))
+        .map(option => option.id));
+    const matchingGroups = eventName ? groups.filter(option => option.roundIds.some(id => selectedRoundIds.has(id))) : groups;
+    const waves = scrambleWaves(matchingGroups);
+    const groupOptions = matchingGroups.filter(option => waveId === undefined || option.waveId === waveId);
 
     async function download(event: FormEvent<HTMLFormElement>) {
         event.preventDefault();
@@ -131,6 +227,8 @@ function ScrambleDownload({ competitionId, groups, rounds, initialGroup, onClose
         setError("");
         const query = new URLSearchParams();
         if (group) query.set("group", String(group.id));
+        if (waveId !== undefined) query.set("wave_id", String(waveId));
+        if (eventName) query.set("event", eventName);
         if (round) query.set("round_id", String(round.id));
         const suffix = query.size ? `?${query}` : "";
         try {
@@ -143,8 +241,10 @@ function ScrambleDownload({ competitionId, groups, rounds, initialGroup, onClose
                 return;
             }
             const name = filenamePart(data.competition_name) || "competition";
-            const scope = group ? `wave-${data.groups[0].wave_number}-group-${data.groups[0].number}` : "all-groups";
-            const eventScope = round ? `-${filenamePart(round.event)}-round-${round.number}` : "";
+            const waveNumber = data.groups[0].wave_number;
+            const scope = group ? `wave-${waveNumber}-group-${data.groups[0].number}`
+                : waveId !== undefined ? `wave-${waveNumber}-all-groups` : "all-groups";
+            const eventScope = eventName ? `-${filenamePart(eventName)}${round ? `-round-${round.number}` : ""}` : "";
             await downloadScramblePdf(data, `${name}-${scope}${eventScope}-scrambles.pdf`);
             onClose();
         } catch (failure) {
@@ -155,10 +255,50 @@ function ScrambleDownload({ competitionId, groups, rounds, initialGroup, onClose
     }
 
     return <AdminEditDialog title="Download scrambles" size="wide" onClose={onClose} onSubmit={download} saving={saving} error={error}
-        submitLabel="Download PDF" savingLabel="Preparing PDF…" description="The PDF includes the saved main and extra scrambles for your selection.">
-        <ScrambleFilters groups={groups} group={group} rounds={groupRounds} roundId={round?.id} allowAllEvents
-            onGroupChange={id => { setGroupId(id); setRoundId(undefined); setError(""); }}
-            onRoundChange={id => { setRoundId(id); setError(""); }} alternateWave="All waves and groups" />
+        submitLabel="Download PDF" savingLabel="Preparing PDF…">
+        <div className={`grid gap-3 ${eventRounds.length > 1 ? "sm:grid-cols-2 md:grid-cols-4" : "sm:grid-cols-3"}`}>
+            <label className="min-w-0 text-sm font-semibold">Event
+                <select className={selectClass} value={eventName} onChange={change => {
+                    setEventName(change.target.value);
+                    setRoundId(undefined);
+                    setError("");
+                }}>
+                    <option value="">All events</option>
+                    {events.map(name => <option key={name} value={name}>{name}</option>)}
+                </select>
+            </label>
+            {eventRounds.length > 1 && <label className="min-w-0 text-sm font-semibold">Round
+                <select className={selectClass} value={roundId ?? ""} onChange={change => {
+                    setRoundId(Number(change.target.value) || undefined);
+                    setError("");
+                }}>
+                    <option value="">All rounds</option>
+                    {eventRounds.map(option => <option key={option.id} value={option.id}>Round {option.number}</option>)}
+                </select>
+            </label>}
+            <label className="min-w-0 text-sm font-semibold">Wave
+                <select className={selectClass} value={waveId ?? ""} onChange={change => {
+                    const nextWave = Number(change.target.value) || undefined;
+                    setWaveId(nextWave);
+                    if (nextWave !== undefined && group?.waveId !== nextWave) setGroupId(undefined);
+                    setError("");
+                }}>
+                    <option value="">All waves</option>
+                    {[...waves].map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+                </select>
+            </label>
+            <label className="min-w-0 text-sm font-semibold">Group
+                <select className={selectClass} value={groupId ?? ""} onChange={change => {
+                    setGroupId(Number(change.target.value) || undefined);
+                    setError("");
+                }}>
+                    <option value="">All groups</option>
+                    {groupOptions.map(option => <option key={option.id} value={option.id}>
+                        {waveId === undefined ? groupLabel(option) : `Group ${option.number}`}
+                    </option>)}
+                </select>
+            </label>
+        </div>
     </AdminEditDialog>;
 }
 
@@ -201,7 +341,8 @@ function RoundScrambles({ path, round, group }: { path: string; round: SolveRoun
         return () => { active = false; };
     }, [path, revision]);
 
-    function reload() {
+    function refresh() {
+        setAction(null);
         setError("");
         setNotice("");
         setData(null);
@@ -243,11 +384,13 @@ function RoundScrambles({ path, round, group }: { path: string; round: SolveRoun
                         </select>
                     </label>
                 )}
-                {(!group || error) && <button type="button" onClick={reload} className={`${secondaryButton} ml-auto`}>{error ? "Retry" : "Reload"}</button>}
-                <button type="button" onClick={() => setAction({ kind: "add" })} disabled={!data || !!groupHasSet}
-                    className="min-h-10 rounded-sm bg-orange-300 px-4 text-sm font-semibold enabled:hover:bg-admin-button-hover disabled:opacity-50">
-                    Add scramble set
-                </button>
+                <div className="ml-auto flex flex-wrap gap-2">
+                    {error && <button type="button" onClick={refresh} className={secondaryButton}>Retry</button>}
+                    <button type="button" onClick={() => setAction({ kind: "add" })} disabled={!data || !!groupHasSet}
+                        className="min-h-10 rounded-sm bg-orange-300 px-4 text-sm font-semibold enabled:hover:bg-admin-button-hover disabled:opacity-50">
+                        Add scramble set
+                    </button>
+                </div>
             </div>}
             {notice && <p role="status" className="text-sm text-emerald-800">{notice}</p>}
             {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
@@ -259,11 +402,11 @@ function RoundScrambles({ path, round, group }: { path: string; round: SolveRoun
                 <div className="space-y-4">
                     {visible?.map(set => (
                         <ScrambleSheet key={set.id} event={round.event}
-                            title={group ? round.event : assignmentLabel(set, data.groups)}
-                            subtitle={group ? `${groupLabel(group)} · Round ${round.number}` : `Set ${set.number} · ${round.event} · Round ${round.number}`}
+                            title={roundLabel(round)}
+                            subtitle={group ? groupLabel(group) : `${assignmentLabel(set, data.groups)} · Set ${set.number}`}
+                            setLabel={!group ? `${assignmentLabel(set, data.groups)} · Set ${set.number}` : undefined}
                             scrambles={set.scrambles} extras={set.extra_scrambles} showDiagrams={!!group || visible.length === 1}
                             actions={<>
-                                    {group && <button type="button" className={secondaryButton} onClick={reload}>Reload</button>}
                                     <button type="button" className={secondaryButton} aria-label={`Edit set ${set.number}`}
                                         onClick={() => setAction({ kind: "edit", set })}>Edit</button>
                                     <button type="button" className="min-h-10 rounded-sm px-3 text-sm font-semibold text-red-700 hover:bg-red-50"
@@ -274,13 +417,13 @@ function RoundScrambles({ path, round, group }: { path: string; round: SolveRoun
             )}
             {action && data && (
                 <ScrambleDialog action={action} path={path} data={data} round={round}
-                    initialGroup={group?.id ?? null} onClose={() => setAction(null)} onSaved={finish} />
+                    initialGroup={group?.id ?? null} onClose={() => setAction(null)} onSaved={finish} onRefresh={refresh} />
             )}
         </div>
     );
 }
 
-function ScrambleDialog({ action, path, data, round, initialGroup, onClose, onSaved }: {
+function ScrambleDialog({ action, path, data, round, initialGroup, onClose, onSaved, onRefresh }: {
     action: Action;
     path: string;
     data: ScrambleData;
@@ -288,6 +431,7 @@ function ScrambleDialog({ action, path, data, round, initialGroup, onClose, onSa
     initialGroup: number | null;
     onClose: () => void;
     onSaved: (saved?: ScrambleSet) => void;
+    onRefresh: () => void;
 }) {
     const set = action.kind === "add" ? undefined : action.set;
     const removing = action.kind === "remove";
@@ -301,11 +445,12 @@ function ScrambleDialog({ action, path, data, round, initialGroup, onClose, onSa
     const [extras, setExtras] = useState(() => set?.extra_scrambles ?? []);
     const [saving, setSaving] = useState(false);
     const [error, setError] = useState("");
+    const [stale, setStale] = useState(false);
     const unavailableGroups = new Set(data.sets.filter(item => item.id !== set?.id).map(item => item.group_id));
 
     async function submit(event: FormEvent<HTMLFormElement>) {
         event.preventDefault();
-        if (saving) return;
+        if (saving || stale) return;
         setSaving(true);
         setError("");
         const endpoint = set ? `${path}/${set.id}` : path;
@@ -324,7 +469,12 @@ function ScrambleDialog({ action, path, data, round, initialGroup, onClose, onSa
                 onSaved(saved);
             }
         } catch (failure) {
-            setError(roundRequestError(failure, "Could not save this change. Reload the round before trying again."));
+            if (failure instanceof ApiError && (failure.status === 409 || (set && failure.status === 404))) {
+                setStale(true);
+                setError("The saved scramble sets changed. Refresh the list before trying again.");
+            } else {
+                setError(roundRequestError(failure, "Could not save this change. Try again."));
+            }
         } finally {
             setSaving(false);
         }
@@ -333,14 +483,19 @@ function ScrambleDialog({ action, path, data, round, initialGroup, onClose, onSa
     return (
         <AdminEditDialog title={removing ? "Remove scramble set?" : set ? `Edit set ${set.number}` : "Add scramble set"}
             description={`${round.event} · Round ${round.number}${set ? ` · ${assignmentLabel(set, data.groups)}` : ""}`}
-            onClose={onClose} onSubmit={submit} saving={saving} error={error}
-            disabled={!removing && (
+            onClose={onClose} onSubmit={submit} saving={saving} error={stale ? undefined : error}
+            disabled={stale || (!removing && (
                 !scrambles.length || [...scrambles, ...extras].some(line => !line.trim()) ||
                 (assignment === "custom" && !customLabel.trim())
-            )}
+            ))}
             size={removing ? "compact" : "wide"} destructive={removing}
             submitLabel={removing ? "Remove set" : set ? "Save changes" : "Add set"} savingLabel={removing ? "Removing…" : undefined}>
-            {removing ? (
+            {stale ? (
+                <div className="space-y-3">
+                    <p role="alert" className="text-sm text-red-700">{error}</p>
+                    <button type="button" className={secondaryButton} onClick={onRefresh}>Refresh scramble sets</button>
+                </div>
+            ) : removing ? (
                 <p className="text-sm">This removes all scrambles and extra scrambles in Set {set?.number}.</p>
             ) : (
                 <div className="max-h-[55dvh] space-y-5 overflow-y-auto pr-2">

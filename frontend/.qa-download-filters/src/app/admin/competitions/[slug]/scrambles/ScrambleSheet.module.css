@@ -1,0 +1,126 @@
+.sheet {
+    container: scramble-sheet / inline-size;
+}
+
+.cards {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.5rem;
+}
+
+.diagram {
+    height: clamp(7.5rem, 21dvh, 13rem);
+}
+
+.wideCards .diagram {
+    height: clamp(6rem, 15dvh, 9rem);
+}
+
+.sheet[data-presenting="true"] .diagram {
+    height: clamp(9rem, 27dvh, 22rem);
+}
+
+.notation {
+    font-family: var(--font-geist-mono, monospace);
+    font-size: 0.8125rem;
+    line-height: 1.45;
+    overflow-wrap: anywhere;
+}
+
+.sheet[data-presenting="true"] .notation {
+    font-size: clamp(0.8125rem, 1.25cqw, 1rem);
+}
+
+.cards[data-event="minx"] > li {
+    container-type: inline-size;
+}
+
+.sheet .cards[data-event="minx"] .notation {
+    font-size: clamp(0.55rem, 3.65cqw, 0.875rem);
+    line-height: 1.3;
+}
+
+@container scramble-sheet (min-width: 29rem) {
+    .cards:not(.wideCards) {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+}
+
+@container scramble-sheet (min-width: 44rem) {
+    .cards:not(.wideCards) {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+}
+
+@container scramble-sheet (min-width: 48rem) {
+    .wideCards {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+}
+
+@container scramble-sheet (min-width: 57rem) {
+    .wideCards {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+}
+
+@container scramble-sheet (min-width: 72rem) {
+    .sheet[data-presenting="true"] .wideCards .diagram {
+        height: clamp(9rem, 21dvh, 17rem);
+    }
+
+    .sheet[data-presenting="true"] .wideCards:not([data-event="minx"]) .notation {
+        font-size: clamp(0.8125rem, 1.1cqw, 0.9rem);
+    }
+}
+
+@container scramble-sheet (min-width: 60rem) {
+    .split {
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        gap: 0.5rem;
+    }
+
+    .split > section:first-child {
+        grid-column: span 3;
+    }
+
+    .split > section:last-child > ol {
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    .sheet[data-presenting="true"] .split .cards[data-event="minx"] .diagram {
+        height: clamp(4.25rem, calc((100dvh - 29rem) / var(--scramble-rows)), 17rem);
+    }
+
+    @supports (grid-template-rows: subgrid) {
+        .split {
+            grid-template-rows: auto repeat(var(--scramble-rows), 1fr);
+        }
+
+        .split > section {
+            display: grid;
+            grid-row: 1 / -1;
+            grid-template-rows: subgrid;
+        }
+
+        .split > section > h3 {
+            margin-bottom: 0;
+        }
+
+        .split > section > ol {
+            grid-row: 2 / -1;
+            grid-template-rows: subgrid;
+        }
+    }
+}
+
+@media print {
+    .cards {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+
+    .diagram,
+    .wideCards .diagram {
+        height: 6rem;
+    }
+}

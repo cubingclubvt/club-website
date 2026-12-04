@@ -4,27 +4,27 @@ import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 
 import { scrambleEventCode } from "@/lib/scrambleEvents";
 import styles from "./ScrambleSheet.module.css";
 import { scrambleDiagram } from "./scrambleDiagram";
+import { scrambleNotationLines, squareOneMoves } from "./scrambleNotation";
 
 type ScrambleSheetProps = {
     event: string;
     title: string;
     subtitle: string;
+    setLabel?: string;
     scrambles: string[];
     extras: string[];
     showDiagrams: boolean;
     actions: ReactNode;
 };
 
-export default function ScrambleSheet({ event, title, subtitle, scrambles, extras, showDiagrams, actions }: ScrambleSheetProps) {
+export default function ScrambleSheet({ event, title, subtitle, setLabel, scrambles, extras, showDiagrams, actions }: ScrambleSheetProps) {
     const sheetRef = useRef<HTMLElement>(null);
     const presentationRef = useRef<HTMLDialogElement>(null);
     const fullscreenButton = useRef<HTMLButtonElement>(null);
     const [fullscreen, setFullscreen] = useState(false);
     const [presentation, setPresentation] = useState(false);
-    const [notationOverride, setNotationOverride] = useState<boolean | null>(null);
     const eventCode = scrambleEventCode(event);
-    const longNotation = [...scrambles, ...extras].some(moves => moves.length > 200 || moves.split("\n").length > 5);
-    const showPresentationNotation = notationOverride ?? !longNotation;
+    const longNotation = eventCode === "minx" || [...scrambles, ...extras].some(moves => moves.length > 200);
 
     useEffect(() => {
         function updateFullscreen() {
@@ -55,40 +55,34 @@ export default function ScrambleSheet({ event, title, subtitle, scrambles, extra
         setPresentation(true);
     }
 
-    const sheetLabel = `${title} scramble sheet`;
-    const surface = "group rounded-sm border border-slate-200 bg-white p-3 text-slate-900 sm:p-4";
-    const splitSheet = showDiagrams && extras.length > 0;
+    const sheetLabel = `${title} · ${subtitle} scramble sheet`;
+    const surface = `${styles.sheet} rounded-sm border border-slate-200 bg-white p-3 text-slate-900 sm:p-4`;
     const splitRows = Math.max(Math.ceil(scrambles.length / 3), extras.length);
 
     function renderSheet(presenting: boolean, close: () => void) {
-        const showNotation = !presenting || !eventCode || showPresentationNotation;
+        const splitSheet = showDiagrams && extras.length > 0 && (!presenting || !longNotation || eventCode === "minx");
         return <>
-            <header className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-2.5">
-                <div>
-                    <h2 className="text-lg font-bold group-data-[presenting=true]:text-2xl">{title}</h2>
+            <header className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-slate-200 pb-2.5">
+                {presenting ? <div className="min-w-0 break-words">
+                    <h2 className="text-2xl font-bold">{title}</h2>
                     <p className="text-sm text-slate-600">{subtitle}</p>
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
-                    {!presenting && actions}
-                    {presenting && eventCode && <button type="button"
-                        className="min-h-10 rounded-sm border border-slate-300 px-3 text-sm font-semibold hover:bg-slate-100"
-                        onClick={() => setNotationOverride(!showNotation)}>
-                        {showNotation ? "Hide notation" : "Show notation"}
-                    </button>}
-                    {showDiagrams && <button type="button" ref={presenting ? undefined : fullscreenButton}
-                        onClick={presenting ? close : () => void openFullscreen()}
-                        className="min-h-10 rounded-sm bg-orange-300 px-3 text-sm font-semibold hover:bg-admin-button-hover">
-                        {presenting ? "Exit fullscreen" : "Fullscreen"}
-                    </button>}
-                </div>
+                </div> : <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-2">
+                    {setLabel && <h2 className="break-words text-sm font-semibold">{setLabel}</h2>}
+                    <div className="flex flex-wrap gap-2">{actions}</div>
+                </div>}
+                {showDiagrams && <button type="button" ref={presenting ? undefined : fullscreenButton}
+                    onClick={presenting ? close : () => void openFullscreen()}
+                    className="min-h-10 rounded-sm bg-orange-300 px-3 text-sm font-semibold hover:bg-admin-button-hover">
+                    {presenting ? "Exit fullscreen" : "Fullscreen"}
+                </button>}
             </header>
             {showDiagrams && !eventCode && <p className="mt-2 text-xs text-slate-600">Diagrams are unavailable for this event.</p>}
             <div className={`mt-4 grid gap-5 ${splitSheet ? styles.split : ""}`}
                 style={splitSheet ? { "--scramble-rows": splitRows } as CSSProperties : undefined}>
-                <ScrambleSection title="Main scrambles" scrambles={scrambles} showNotation={showNotation}
-                    showDiagrams={showDiagrams} eventCode={eventCode} />
-                {extras.length > 0 && <ScrambleSection title="Extra scrambles" scrambles={extras} showNotation={showNotation}
-                    showDiagrams={showDiagrams} eventCode={eventCode} extras />}
+                <ScrambleSection title="Main scrambles" scrambles={scrambles}
+                    showDiagrams={showDiagrams} eventCode={eventCode} wideCards={longNotation} />
+                {extras.length > 0 && <ScrambleSection title="Extra scrambles" scrambles={extras}
+                    showDiagrams={showDiagrams} eventCode={eventCode} wideCards={longNotation} extras />}
             </div>
         </>;
     }
@@ -111,27 +105,30 @@ export default function ScrambleSheet({ event, title, subtitle, scrambles, extra
     );
 }
 
-function ScrambleSection({ title, scrambles, showNotation, showDiagrams, eventCode, extras = false }: {
+function ScrambleSection({ title, scrambles, showDiagrams, eventCode, wideCards, extras = false }: {
     title: string;
     scrambles: string[];
-    showNotation: boolean;
     showDiagrams: boolean;
     eventCode: string | undefined;
+    wideCards: boolean;
     extras?: boolean;
 }) {
-    const listStyle = showDiagrams
-        ? "grid grid-cols-1 gap-2 sm:grid-cols-2 md:grid-cols-3" : "space-y-1";
+    const listStyle = showDiagrams ? `${styles.cards} ${wideCards ? styles.wideCards : ""}` : "space-y-1";
     return <section aria-label={title} className="min-w-0">
         <h3 className={`mb-2 text-sm font-bold ${extras ? "text-orange-900" : "text-slate-700"}`}>{title}</h3>
-        <ol className={listStyle + " print:grid print:grid-cols-3 print:gap-2"}>
+        <ol data-event={eventCode} className={listStyle + " print:grid print:grid-cols-3 print:gap-2"}>
             {scrambles.map((moves, index) => {
                 const label = `${extras ? "Extra" : "Attempt"} ${index + 1}`;
                 return <li key={label} className={`min-w-0 print:break-inside-avoid ${showDiagrams
-                    ? `flex flex-col rounded-sm border p-2 ${extras ? "border-orange-200 bg-orange-50/60" : "border-slate-200"}`
+                    ? `flex flex-col rounded-sm border p-2.5 ${extras ? "border-orange-200 bg-orange-50/60" : "border-slate-200"}`
                     : "grid grid-cols-[5.5rem_minmax(0,1fr)] items-baseline gap-2 px-1 py-1"}`}>
                     <h4 className={`text-xs font-bold ${extras ? "text-orange-900" : "text-slate-700"}`}>{label}</h4>
                     {showDiagrams && eventCode && <ScrambleDiagram key={`${eventCode}/${moves}`} eventCode={eventCode} moves={moves} label={label} />}
-                    {showNotation && <p className="whitespace-pre-wrap break-words font-mono text-xs leading-4 text-slate-900">{moves}</p>}
+                    <p className={`${styles.notation} whitespace-pre-line text-slate-900`}>
+                        {eventCode === "sq1" ? squareOneMoves(moves).map((move, index) => (
+                            <span key={index}><span className="whitespace-nowrap">{move}</span>{" "}</span>
+                        )) : scrambleNotationLines(moves).join("\n")}
+                    </p>
                 </li>;
             })}
         </ol>
@@ -171,7 +168,7 @@ function ScrambleDiagram({ eventCode, moves, label }: { eventCode: string; moves
     }, [eventCode, moves]);
 
     return (
-        <div className={`relative my-1 h-[clamp(6rem,19dvh,12rem)] group-data-[presenting=true]:h-[clamp(6rem,29dvh,27rem)] ${
+        <div className={`${styles.diagram} relative my-2 ${
             status === "ready" ? "print:h-24" : "print:hidden"}`}>
             <div ref={hostRef} className="h-full w-full" role={status === "ready" ? "img" : undefined}
                 aria-label={status === "ready" ? `Scrambled puzzle state for ${label.toLowerCase()}` : undefined} />

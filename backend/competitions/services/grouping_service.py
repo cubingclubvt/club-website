@@ -18,7 +18,6 @@ class Assignment:
     attendee_id: int
     round_id: int | None
     role: str
-    station: int | None = None
     scramble_round_ids: tuple[int, ...] = ()
     did_not_run: bool = False
 
@@ -153,8 +152,8 @@ class Staffing:
 
 def group_assignments(group):
     return [
-        Assignment(item.attendee_id, item.competition_round_id, item.role, item.station_number,
-                   tuple(sorted(round_obj.pk for round_obj in item.scramble_rounds.all())) if item.role == Role.SCRAMBLER else (),
+        Assignment(item.attendee_id, item.competition_round_id, item.role,
+                   scramble_round_ids=tuple(sorted(round_obj.pk for round_obj in item.scramble_rounds.all())) if item.role == Role.SCRAMBLER else (),
                    did_not_run=item.did_not_run)
         for item in group.assignments.all()
     ]
@@ -163,8 +162,7 @@ def group_assignments(group):
 def save_assignments(group, assignments):
     group.assignments.all().delete()
     saved = GroupAssignment.objects.bulk_create([
-        GroupAssignment(group=group, attendee_id=item.attendee_id, competition_round_id=item.round_id,
-                        role=item.role, station_number=item.station)
+        GroupAssignment(group=group, attendee_id=item.attendee_id, competition_round_id=item.round_id, role=item.role)
         for item in assignments
     ])
     coverage = GroupAssignment.scramble_rounds.through
@@ -251,9 +249,7 @@ def late_assignments(wave, entry, group, staffing, selected_judge=None):
         return None
     if existing and group_problem(wave, existing, staffing) is not None:
         return None
-    occupied = {solver.station for solver in solvers}
-    station = next((number for number in range(1, (wave.station_count or 0) + 1) if number not in occupied), None)
-    if station is None:
+    if len(solvers) >= (wave.station_count or 0):
         return None
     if selected_judge is not None:
         if selected_judge not in staffing.present or selected_judge == entry.attendee_id:
@@ -263,7 +259,7 @@ def late_assignments(wave, entry, group, staffing, selected_judge=None):
         if len(judges) >= staffing.judge_count(len(solvers) + 1):
             return None
         judges.append(Assignment(selected_judge, None, Role.JUDGE))
-    solvers.append(Assignment(entry.attendee_id, entry.competition_round_id, Role.SOLVER, station))
+    solvers.append(Assignment(entry.attendee_id, entry.competition_round_id, Role.SOLVER))
     return staffing.staff(solvers, Counter(), Counter(), judges, scramblers,
                           extra_scrambler_slots=max(0, len(scramblers) - staffing.scrambler_count))
 
@@ -278,8 +274,8 @@ def group_problem(wave, assignments, staffing):
         return "This group has no solvers."
     if any((item.attendee_id, item.round_id) not in staffing.approved_entries for item in solvers):
         return "A solver is missing an approved entry for their assigned round."
-    if any(item.station is None or item.station > (wave.station_count or 0) for item in solvers):
-        return "A solver is missing a valid station. Regenerate upcoming groups."
+    if len(solvers) > (wave.station_count or 0):
+        return "This group has more solvers than stations. Regenerate upcoming groups."
     if len(judges) != staffing.judge_count(len(solvers)):
         return "This group needs the configured number of judges. Regenerate upcoming groups."
     rounds = {item.round_id for item in solvers}

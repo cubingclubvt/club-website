@@ -9,7 +9,7 @@ export const maxDuration = 60;
 const apiBase = process.env.NEXT_PUBLIC_API_BASE_URL || "http://127.0.0.1:8000";
 
 type SetRequest = { group_id: number; round_id: number; event: string; attempts: number; extras: number };
-type ScrambleJobs = { created?: number; missing: SetRequest[] };
+type ScrambleJobs = { created?: number; replaced?: number; missing: SetRequest[]; regenerate_before?: string };
 type GeneratedSet = Pick<SetRequest, "group_id" | "round_id"> & { scrambles: string[]; extra_scrambles: string[] };
 
 function eventCode(event: string) {
@@ -35,11 +35,23 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
         "X-CSRFToken": csrftoken, "Content-Type": "application/json", Accept: "application/json",
     };
     const path = `${apiBase}/competitions/admin/${competitionId}/grouping/scrambles`;
+    const regenerate = request.nextUrl.searchParams.get("regenerate") === "1";
+    const requestedCutoff = request.nextUrl.searchParams.get("regenerate_before");
+    const waveId = regenerate ? request.nextUrl.searchParams.get("wave_id") : null;
+    const event = regenerate ? request.nextUrl.searchParams.get("event") : null;
+    const query = new URLSearchParams();
+    if (regenerate) query.set("regenerate", "true");
+    if (regenerate && requestedCutoff) query.set("regenerate_before", requestedCutoff);
+    if (waveId !== null) query.set("wave_id", waveId);
+    if (event !== null) query.set("event", event);
     const started = Date.now();
     try {
-        const jobs = await fetch(path, { cache: "no-store", headers });
+        const jobs = await fetch(query.size ? `${path}?${query}` : path, { cache: "no-store", headers });
         if (!jobs.ok) return Response.json(await jobs.json(), { status: jobs.status });
-        const { missing }: ScrambleJobs = await jobs.json();
+        const { missing, regenerate_before }: ScrambleJobs = await jobs.json();
+        if (regenerate && !regenerate_before) {
+            return Response.json({ detail: "Scramble regeneration is unavailable. Try again later." }, { status: 503 });
+        }
         const supported = missing.flatMap(item => {
             const code = eventCode(item.event);
             return code ? [{ item, code }] : [];
@@ -66,13 +78,18 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
         if (sets.length) {
             const saved = await fetch(path, {
                 method: "POST", cache: "no-store", headers,
-                body: JSON.stringify({ sets, version: appPackage.dependencies.cubing }),
+                body: JSON.stringify({
+                    sets, version: appPackage.dependencies.cubing, regenerate_before,
+                    wave_id: waveId === null ? undefined : Number(waveId), event: event ?? undefined,
+                }),
             });
             if (!saved.ok) return Response.json(await saved.json(), { status: saved.status });
             result = await saved.json();
         }
         return Response.json({
             created: result.created ?? 0,
+            replaced: result.replaced ?? 0,
+            regenerate_before,
             remaining: result.missing.some(item => eventCode(item.event)),
             unsupported: [...new Set(result.missing.filter(item => !eventCode(item.event)).map(item => item.event))],
             failed: [...new Set(errors)],
