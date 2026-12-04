@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useState } from "react";
 import { roundLabel, waveLabel, type OfferedRound } from "@/lib/grouping";
-import { panel, primary, secondary, type Attendee, type Entry, type GenerationReport, type Group, type ProgressAction, type Wave } from "./groupingTypes";
+import { groupSolvers, panel, primary, secondary, type Attendee, type Entry, type GenerationReport, type Group, type ProgressAction, type Wave } from "./groupingTypes";
 
 const statusLabel = { upcoming: "Upcoming", active: "Running", finished: "Finished" };
 const quietAction = "min-h-9 text-sm font-semibold text-slate-700 underline underline-offset-4 hover:text-slate-950 disabled:opacity-50";
@@ -11,10 +11,10 @@ const scheduleAction = "inline-flex min-h-10 items-center justify-center rounded
 const schedulePrimary = `${scheduleAction} bg-orange-300 hover:bg-admin-button-hover`;
 const scheduleSecondary = `${scheduleAction} border border-slate-300 bg-white hover:bg-slate-100`;
 
-export default function GroupSchedule({ wave, waves, group, rounds, people, personLabel, running, saving, preparing, missingSets,
+export default function GroupSchedule({ wave, waves, group, rounds, people, personLabel, running, saving, scrambleProgress, missingSets,
     onWave, onGroup, onGenerate, onPrepare, onReview, onRemoveEntry, onStatus, onJudge, slug, generation }: {
     wave: Wave; waves: Wave[]; group: Group | undefined; rounds: Map<number, OfferedRound>; people: Map<number, Attendee>;
-    personLabel: (id: number) => string; running: boolean; saving: boolean; preparing: boolean; missingSets: boolean;
+    personLabel: (id: number) => string; running: boolean; saving: boolean; scrambleProgress: number | null; missingSets: boolean;
     onWave: (id: number) => void; onGroup: (id: number) => void; onGenerate: () => void; onPrepare: () => void;
     onReview: (entry: Entry) => void; onRemoveEntry: (entry: Entry) => void;
     onStatus: (action: ProgressAction) => void; onJudge: (id: number) => void;
@@ -35,9 +35,7 @@ export default function GroupSchedule({ wave, waves, group, rounds, people, pers
     const judges = group?.assignments.filter(item => item.role === "judge") ?? [];
     const scramblers = group?.assignments.filter(item => item.role === "scrambler") ?? [];
     const extraScramblers = scramblers.length - (wave.scramblers_per_group ?? 0);
-    const solvers = (group?.assignments.filter(item => item.role === "solver") ?? []).sort(
-        (left, right) => (left.station ?? 0) - (right.station ?? 0),
-    );
+    const solvers = groupSolvers(group, personLabel);
     const eventIds = [...new Set(solvers.map(solver => solver.round_id))];
     const missingEvents = eventIds.filter(id => !group?.scramble_round_ids.includes(id)).map(id => rounds.get(id)?.event ?? "Event");
     const showEvent = eventIds.length > 1;
@@ -59,9 +57,9 @@ export default function GroupSchedule({ wave, waves, group, rounds, people, pers
                     <button type="button" className={schedulePrimary} disabled={saving || !canGenerate} onClick={onGenerate}>
                         {wave.groups.length ? "Regenerate upcoming groups" : "Generate groups"}
                     </button>
-                    {missingSets && <button type="button" className={scheduleSecondary}
+                    {missingSets && scrambleProgress === null && <button type="button" className={scheduleSecondary}
                         disabled={saving} onClick={onPrepare}>
-                        {preparing ? "Generating scrambles…" : "Generate missing scrambles"}
+                        Generate missing scrambles
                     </button>}
                     {hasGroups && <Link className={scheduleSecondary}
                         href={`${competitionPath}/groups/slides${group ? `?group=${group.id}` : ""}`}>Group slides</Link>}
@@ -71,6 +69,13 @@ export default function GroupSchedule({ wave, waves, group, rounds, people, pers
                         </button>}
                 </div>
             </div>
+
+            {scrambleProgress !== null && <p role="status" className="mt-3 flex items-center gap-3 rounded-sm border border-slate-200 bg-slate-100 px-3 py-2.5 text-sm text-slate-900">
+                <span aria-hidden="true" className="size-4 shrink-0 rounded-full border-2 border-slate-300 border-t-slate-700 motion-safe:animate-spin" />
+                <span><strong>Generating scrambles…</strong>
+                    {scrambleProgress > 0 && ` ${scrambleProgress} ${scrambleProgress === 1 ? "set" : "sets"} saved so far.`}
+                </span>
+            </p>}
 
             {wave.groups.length > 0 && readyToSchedule > 0 && <p className="mt-3 text-sm text-amber-900">
                 {readyToSchedule} {readyToSchedule === 1 ? "solver is" : "solvers are"} ready to schedule. Regenerate upcoming groups to place them.
@@ -158,7 +163,7 @@ export default function GroupSchedule({ wave, waves, group, rounds, people, pers
                 </header>
 
                 {group.problem && <p className="mt-3 rounded-sm bg-red-50 px-3 py-2 text-sm text-red-800">{group.problem}</p>}
-                {!group.problem && missingEvents.length > 0 && <p className="mt-3 flex flex-wrap items-center gap-x-3 text-sm text-amber-900">
+                {scrambleProgress === null && !group.problem && missingEvents.length > 0 && <p className="mt-3 flex flex-wrap items-center gap-x-3 text-sm text-amber-900">
                     <span>Missing scrambles for {missingEvents.join(", ")}.</span>
                 </p>}
 
@@ -167,13 +172,11 @@ export default function GroupSchedule({ wave, waves, group, rounds, people, pers
                         <h3 className="font-bold">Solvers <span className="text-sm font-normal text-slate-600">({solvers.length})</span></h3>
                         {solvers.length ? <table className="mt-2 w-full text-left text-sm">
                             <thead><tr className="border-b border-slate-200 text-xs text-slate-600">
-                                <th scope="col" className="w-20 pb-2 pr-3">Station</th>
                                 <th scope="col" className="pb-2 pr-3">Name</th>
                                 {showEvent && <th scope="col" className="pb-2">Event</th>}
                             </tr></thead>
                             <tbody className="divide-y divide-slate-200">
                                 {solvers.map(solver => <tr key={solver.attendee_id}>
-                                    <td className="py-2 pr-3 tabular-nums">{solver.station ?? "–"}</td>
                                     <td className="break-words py-2 pr-3 font-medium">{personLabel(solver.attendee_id)}
                                         {solver.did_not_run && <span className="ml-2 text-xs text-amber-800">Did not run</span>}
                                     </td>

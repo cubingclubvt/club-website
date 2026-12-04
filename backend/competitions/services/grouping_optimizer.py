@@ -24,7 +24,7 @@ class GroupModel:
     model: cp_model.CpModel
     used: list
     sizes: list
-    at_station: list
+    solving: list
     judging: list
     scrambling: list
     covers: list
@@ -37,7 +37,7 @@ def build_group_model(entries_by_round, judge_pool, people_by_round, judges_per_
     rounds = list(entries_by_round)
     pinned_count = max(required_rounds, default=-1) + 1
     used = [model.new_bool_var(f"used_{slot}") for slot in group_slots]
-    sizes, at_station, judging, scrambling, covers, event_flags = [], [], [], [], [], []
+    sizes, solving, judging, scrambling, covers, event_flags = [], [], [], [], [], []
     automatic_judges = judges_per_group is None
     scramble_options = defaultdict(list)
     if target:
@@ -93,15 +93,15 @@ def build_group_model(entries_by_round, judge_pool, people_by_round, judges_per_
             if len(roles) > 1:
                 model.add_at_most_one(roles)
         sizes.append(size)
-        at_station.append(seated)
+        solving.append(seated)
         judging.append(judges)
         scrambling.append(scramblers)
         covers.append(coverage)
         event_flags.append(active_events)
 
     for person in solvers:
-        model.add_exactly_one(group[person] for group in at_station)
-    return GroupModel(model, used, sizes, at_station, judging, scrambling, covers, event_flags)
+        model.add_exactly_one(group[person] for group in solving)
+    return GroupModel(model, used, sizes, solving, judging, scrambling, covers, event_flags)
 
 
 def optimize_groups(wave, entries, staffing, required_rounds, historical, incumbent, *, allow_station_change, allow_judge_change):
@@ -142,7 +142,7 @@ def optimize_groups(wave, entries, staffing, required_rounds, historical, incumb
     grouped = build_group_model(entries_by_round, judge_pool, people_by_round, staffing.judges_per_group,
                                 target, capacity, group_slots, required_rounds)
     model, used, sizes = grouped.model, grouped.used, grouped.sizes
-    at_station, judging, scrambling, covers = grouped.at_station, grouped.judging, grouped.scrambling, grouped.covers
+    solving, judging, scrambling, covers = grouped.solving, grouped.judging, grouped.scrambling, grouped.covers
     group_count = sum(used)
     model.add(group_count >= lower_bound)
     scrambler_total = sum(variable for group in scrambling for variable in group.values())
@@ -156,7 +156,7 @@ def optimize_groups(wave, entries, staffing, required_rounds, historical, incumb
         for slot in group_slots:
             members = {(item.role, item.attendee_id): item for item in plan[slot]} if slot < len(plan) else {}
             model.add_hint(used[slot], slot < len(plan))
-            for role, variables in ((Role.SOLVER, at_station[slot]), (Role.JUDGE, judging[slot]), (Role.SCRAMBLER, scrambling[slot])):
+            for role, variables in ((Role.SOLVER, solving[slot]), (Role.JUDGE, judging[slot]), (Role.SCRAMBLER, scrambling[slot])):
                 for person, variable in variables.items():
                     model.add_hint(variable, (role, person) in members)
             for (person, round_id), variable in covers[slot].items():
@@ -166,9 +166,8 @@ def optimize_groups(wave, entries, staffing, required_rounds, historical, incumb
     def extract(solver, count):
         result = []
         for slot in range(count):
-            seated = [person for person, variable in at_station[slot].items() if solver.value(variable)]
-            group = [Assignment(person, staffing_round[person], Role.SOLVER, station)
-                     for station, person in enumerate(seated, start=1)]
+            group = [Assignment(person, staffing_round[person], Role.SOLVER)
+                     for person, variable in solving[slot].items() if solver.value(variable)]
             group += [Assignment(person, None, Role.JUDGE) for person, variable in judging[slot].items() if solver.value(variable)]
             group += [
                 Assignment(person, None, Role.SCRAMBLER, scramble_round_ids=tuple(

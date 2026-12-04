@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useId, useRef, type FormEvent, type ReactNode } from "react";
+import { isDialogBackdrop } from "@/lib/dialogBackdrop";
 
 type Props = {
     title: string;
@@ -28,6 +29,7 @@ export default function AdminEditDialog({
     submitLabel = "Save changes", savingLabel = "Saving…",
 }: Props) {
     const dialog = useRef<HTMLDialogElement>(null);
+    const pressedBackdrop = useRef(false);
     const id = useId();
 
     useEffect(() => {
@@ -42,6 +44,13 @@ export default function AdminEditDialog({
             aria-labelledby={`${id}-title`}
             aria-describedby={description ? `${id}-description` : undefined}
             onCancel={event => { event.preventDefault(); if (!saving) onClose(); }}
+            onPointerDown={event => { pressedBackdrop.current = !saving && isDialogBackdrop(event); }}
+            onPointerCancel={() => { pressedBackdrop.current = false; }}
+            onClick={event => {
+                const dismiss = pressedBackdrop.current && !saving && isDialogBackdrop(event);
+                pressedBackdrop.current = false;
+                if (dismiss) onClose();
+            }}
             className={`m-auto w-11/12 rounded-md border border-slate-200 bg-white p-5 text-slate-900 shadow-xl backdrop:bg-black/65 sm:p-7 ${dialogWidths[size]}`}
         >
             <form onSubmit={onSubmit} className={size === "medium" ? "space-y-6" : "space-y-4"}>

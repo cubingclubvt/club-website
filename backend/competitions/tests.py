@@ -21,7 +21,7 @@ class CompetitionAdminTests(TestCase):
             end_time=now + timedelta(hours=1), official=False,
         )
         cls.event = Event.objects.create(name="3x3", average_type="average", ranking_format="average")
-        cls.competitor = Competitor.objects.create(first_name="Maya", last_name="Chen", school_id="maya", grade=1)
+        cls.competitor = Competitor.objects.create(first_name="Maya", last_name="Chen", school_id="maya")
         round = CompetitionRound.objects.create(
             competition=cls.competition, event=cls.event, number=1,
             round_type=RoundType.objects.create(name="First"),
@@ -31,6 +31,31 @@ class CompetitionAdminTests(TestCase):
             solve_time=timedelta(seconds=15),
         )
         cls.organizer = get_user_model().objects.create_user(username="organizer")
+
+    def test_profile_dates_only_include_published_competitions_with_results(self):
+        profile = reverse('competitor', args=[self.competitor.school_id])
+        self.competition.is_published = True
+        self.competition.save(update_fields=['is_published'])
+        for days, name, published in ((-3, 'Earlier Meet', True), (2, 'Draft Meet', False)):
+            competition = Competition.objects.create(
+                name=name, location=self.competition.location,
+                start_time=self.competition.start_time + timedelta(days=days),
+                end_time=self.competition.end_time + timedelta(days=days),
+                is_published=published, official=False,
+            )
+            round_obj = competition.rounds.create(
+                event=self.event, number=1, round_type=self.competition.rounds.get().round_type,
+            )
+            round_obj.solves.create(competitor=self.competitor, solve_number=1, solve_time=timedelta(seconds=20))
+
+        response = self.client.get(profile)
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        earlier_date = self.competition.start_time - timedelta(days=3)
+        self.assertEqual(data['first_competition_date'], earlier_date.strftime('%m/%d/%y'))
+        self.assertEqual(data['last_competition_date'], self.competition.start_time.strftime('%m/%d/%y'))
+        self.assertEqual(data['num_competitions'], 2)
+        self.assertNotIn('grade', data)
 
     def test_create_competition_reports_field_errors_and_invalid_round_counts(self):
         admin = APIClient()
@@ -69,25 +94,28 @@ class CompetitionAdminTests(TestCase):
         self.assertFalse(created.is_published)
         self.assertEqual(list(created.rounds.order_by("number").values_list("number", flat=True)), [1, 2, 3])
 
-    def test_create_competitor_reports_duplicate_school_id_and_invalid_grade(self):
+    def test_create_competitor_reports_duplicate_school_id_and_missing_name(self):
         admin = APIClient()
         admin.force_authenticate(user=self.organizer)
         path = reverse("create_competitor")
-        payload = {"first_name": "alex", "last_name": "lee", "school_id": "MAYA", "grade": 1.5}
+        payload = {"first_name": "", "last_name": "lee", "school_id": "MAYA"}
         response = admin.post(path, payload, format="json")
         self.assertEqual(response.status_code, 400)
-        self.assertEqual(set(response.json()), {"school_id", "grade"})
+        self.assertEqual(set(response.json()), {"school_id", "first_name"})
         self.assertEqual(Competitor.objects.count(), 1)
 
-        response = admin.post(path, {**payload, "school_id": "alex", "grade": 2}, format="json")
+        response = admin.post(path, {**payload, "first_name": "alex", "school_id": "alex"}, format="json")
         self.assertEqual(response.status_code, 201)
         self.assertEqual(response.json()["first_name"], "Alex")
+        profile = self.client.get(reverse('competitor', args=['alex'])).json()
+        self.assertIsNone(profile['first_competition_date'])
+        self.assertIsNone(profile['last_competition_date'])
 
     def test_competitor_roster_searches_all_pages_and_updates_by_id(self):
         admin = APIClient()
         admin.force_authenticate(user=self.organizer)
         Competitor.objects.bulk_create([
-            Competitor(first_name=f"Alex {number:02}", last_name="Lee", school_id=f"alex{number}", grade=1)
+            Competitor(first_name=f"Alex {number:02}", last_name="Lee", school_id=f"alex{number}")
             for number in range(10)
         ])
         path = reverse("admin_competitors")
@@ -104,18 +132,18 @@ class CompetitionAdminTests(TestCase):
         duplicate = admin.patch(detail, {**version, "school_id": "ALEX0"}, format="json")
         self.assertEqual(duplicate.status_code, 400)
         self.assertIn("school_id", duplicate.json())
-        response = admin.patch(detail, {**version, "first_name": "May", "school_id": "may", "grade": 2}, format="json")
+        response = admin.patch(detail, {**version, "first_name": "May", "school_id": "may", "last_name": "Liu"}, format="json")
         self.assertEqual(response.status_code, 200)
-        self.assertEqual((response.json()["first_name"], response.json()["grade"]), ("May", 2))
+        self.assertEqual((response.json()["first_name"], response.json()["last_name"]), ("May", "Liu"))
         self.assertTrue(Solve.objects.filter(competitor=self.competitor, competitor__school_id="may").exists())
-        self.assertEqual(admin.patch(detail, {**version, "grade": 3}, format="json").status_code, 409)
+        self.assertEqual(admin.patch(detail, {**version, "last_name": "Lee"}, format="json").status_code, 409)
 
     def test_solve_pagination_keeps_all_attempts_for_each_competitor_together(self):
         admin = APIClient()
         admin.force_authenticate(user=self.organizer)
         round_obj = self.competition.rounds.get()
         people = Competitor.objects.bulk_create([
-            Competitor(first_name=f"Alex {number:02}", school_id=f"alex{number}", grade=1)
+            Competitor(first_name=f"Alex {number:02}", school_id=f"alex{number}")
             for number in range(7)
         ])
         Solve.objects.bulk_create([
@@ -146,7 +174,7 @@ class CompetitionAdminTests(TestCase):
         self.assertEqual(admin.delete(used, used_version, format="json").status_code, 409)
         self.assertTrue(Solve.objects.filter(competitor=self.competitor).exists())
 
-        spare = Competitor.objects.create(first_name="Alex", last_name="Lee", school_id="alex", grade=1)
+        spare = Competitor.objects.create(first_name="Alex", last_name="Lee", school_id="alex")
         path = reverse("admin_edit_competitor", args=[spare.pk])
         version = {"updated_at": spare.updated_at.isoformat()}
         self.assertIn(APIClient().delete(path, version, format="json").status_code, (401, 403))
@@ -163,7 +191,7 @@ class CompetitionAdminTests(TestCase):
         admin.force_authenticate(user=self.organizer)
         round_obj = self.competition.rounds.get()
         round_url = reverse("admin_round_solves", args=[self.competition.pk, round_obj.pk])
-        new_competitor = Competitor.objects.create(first_name="Alex", school_id="alex", grade=1)
+        new_competitor = Competitor.objects.create(first_name="Alex", school_id="alex")
         payload = {"competitor_id": new_competitor.pk, "times": ["10.00", "12", "12.30", "DNF", "1:02.34"]}
         self.assertIn(public.post(round_url, payload, format="json").status_code, (401, 403))
 
@@ -222,7 +250,7 @@ class CompetitionAdminTests(TestCase):
         other_event = Event.objects.create(name="2x2", average_type="average", ranking_format="average")
         other_round = self.competition.rounds.create(event=other_event, number=1, round_type=round_obj.round_type)
         other_solve = other_round.solves.create(competitor=self.competitor, solve_number=1, solve_time=timedelta(seconds=7))
-        other_competitor = Competitor.objects.create(first_name="Alex", school_id="alex", grade=1)
+        other_competitor = Competitor.objects.create(first_name="Alex", school_id="alex")
         untouched = round_obj.solves.create(competitor=other_competitor, solve_number=1, solve_time=timedelta(seconds=5))
         solve = round_obj.solves.get(competitor=self.competitor)
         solve_url = reverse("admin_solve", args=[self.competition.pk, round_obj.pk, solve.pk])

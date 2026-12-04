@@ -8,7 +8,7 @@ import AdminPagination from "../_components/AdminPagination";
 import CompetitorSearch from "../_components/CompetitorSearch";
 import useAdminPage from "../_components/useAdminPage";
 
-type Competitor = { id: number; first_name: string; last_name: string; school_id: string; grade: number; updated_at: string };
+type Competitor = { id: number; first_name: string; last_name: string; school_id: string; updated_at: string };
 const rosterPath = "/competitions/admin/competitors/";
 const inputClass = "w-full rounded-sm border px-3 py-2.5 text-slate-900";
 
@@ -48,7 +48,7 @@ export default function ManageCompetitors() {
                             <li key={competitor.id} className="flex flex-wrap items-center justify-between gap-x-5 gap-y-2 border-b border-slate-200 px-4 py-3.5 last:border-b-0">
                                 <div className="min-w-0">
                                     <h2 className="break-words font-bold">{competitor.first_name} {competitor.last_name}</h2>
-                                    <p className="break-words text-sm text-slate-600">{competitor.school_id} · Grade {competitor.grade}</p>
+                                    <p className="break-words text-sm text-slate-600">{competitor.school_id}</p>
                                 </div>
                                 <div className="flex gap-2">
                                     <button type="button" onClick={() => setAction({ kind: "edit", competitor })}
@@ -121,8 +121,7 @@ function RemoveCompetitorDialog({ competitor, onClose, onRemoved }: {
 const fields = [
     { name: "first_name", label: "First name", layout: "sm:col-span-3" },
     { name: "last_name", label: "Last name", layout: "sm:col-span-3" },
-    { name: "school_id", label: "School ID", layout: "sm:col-span-4" },
-    { name: "grade", label: "Grade", layout: "sm:col-span-2" },
+    { name: "school_id", label: "School ID", layout: "sm:col-span-6" },
 ] as const;
 
 function CompetitorDialog({ competitor, onClose, onSaved }: {
@@ -132,7 +131,7 @@ function CompetitorDialog({ competitor, onClose, onSaved }: {
 }) {
     const initial = {
         first_name: competitor.first_name, last_name: competitor.last_name,
-        school_id: competitor.school_id, grade: String(competitor.grade),
+        school_id: competitor.school_id,
     };
     const [values, setValues] = useState(initial);
     const [saving, setSaving] = useState(false);
@@ -140,7 +139,7 @@ function CompetitorDialog({ competitor, onClose, onSaved }: {
     const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
     const changes = Object.fromEntries(fields.flatMap(({ name }) => {
         const value = values[name].trim();
-        return values[name] === initial[name] || value === initial[name] ? [] : [[name, name === "grade" ? Number(value) : value]];
+        return values[name] === initial[name] || value === initial[name] ? [] : [[name, value]];
     }));
     const hasChanges = Object.keys(changes).length > 0;
 
@@ -189,8 +188,8 @@ function CompetitorDialog({ competitor, onClose, onSaved }: {
                         <input
                             id={`edit-competitor-${name}`}
                             className={`${inputClass} ${fieldErrors[name] ? "border-red-500 bg-red-50" : "border-slate-300 bg-white"}`}
-                            type={name === "grade" ? "number" : "text"}
-                            maxLength={name === "grade" ? undefined : 255}
+                            type="text"
+                            maxLength={255}
                             required
                             value={values[name]}
                             aria-invalid={fieldErrors[name] ? true : undefined}

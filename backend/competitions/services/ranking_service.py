@@ -65,13 +65,11 @@ class RankingService:
         )
 
     @staticmethod
-    def get_all_single_rankings(event, current_only=False):
+    def get_all_single_rankings(event):
         """Return a list of competitors and their best single for the event.
 
         Each entry contains both a human-readable `result` and a numeric
         `raw_result` in seconds so later consumers can sort reliably.
-
-        If current_only=True, competitors with grade=-1 are excluded.
         """
         qs = (
             Solve.objects.published()
@@ -87,9 +85,6 @@ class RankingService:
             )
             .annotate(best_single=Min('solve_time'))
         )
-
-        if current_only:
-            qs = qs.exclude(competitor__grade=-1)
 
         # Convert annotated timedelta to seconds for sorting
         sorted_bests = sorted(
@@ -114,11 +109,8 @@ class RankingService:
         return result
 
     @staticmethod
-    def get_all_average_rankings(event, current_only=False):
-        """Return a list of competitors and their best average for the event.
-
-        If current_only=True, competitors with grade=-1 are excluded.
-        """
+    def get_all_average_rankings(event):
+        """Return a list of competitors and their best average for the event."""
         start_time = time.time()
 
         qs = (
@@ -127,9 +119,6 @@ class RankingService:
             .select_related("competitor", "competition_round__competition", "competition_round__event")
             .order_by("competition_round_id", "competitor_id", "solve_number")
         )
-
-        if current_only:
-            qs = qs.exclude(competitor__grade=-1)
 
         # Group solves by competitor → round
         competitor_rounds = defaultdict(lambda: defaultdict(list))
@@ -192,12 +181,9 @@ class RankingService:
         return result
 
     @staticmethod
-    def get_distinct_single_rankings(event, current_only=False):
-        """Return one entry per competitor with their best single, ranked.
-
-        If current_only=True, competitors with grade=-1 are excluded.
-        """
-        all_rankings = RankingService.get_all_single_rankings(event, current_only=current_only)
+    def get_distinct_single_rankings(event):
+        """Return one entry per competitor with their best single, ranked."""
+        all_rankings = RankingService.get_all_single_rankings(event)
 
         best_by_competitor = {}
         for entry in all_rankings:
@@ -240,32 +226,18 @@ class RankingService:
         return None
 
     @staticmethod
-    def get_competitor_single_ranking(competitor, event, current_only=False):
-        """Return the competitor's single ranking.
-
-        If current_only=True and the competitor has grade=-1, returns None (N/A).
-        Otherwise ranks them against all competitors with grade != -1.
-        """
-        if current_only and competitor.grade == -1:
-            return None
-
-        distinct_rankings = RankingService.get_distinct_single_rankings(event, current_only=current_only)
+    def get_competitor_single_ranking(competitor, event):
+        """Return the competitor's single ranking."""
+        distinct_rankings = RankingService.get_distinct_single_rankings(event)
         for entry in distinct_rankings:
             if entry.get('competitor_id') == competitor.id:
                 return entry['rank']
         return None
 
     @staticmethod
-    def get_competitor_average_ranking(competitor, event, current_only=False):
-        """Return the competitor's average ranking.
-
-        If current_only=True and the competitor has grade=-1, returns None (N/A).
-        Otherwise ranks them against all competitors with grade != -1.
-        """
-        if current_only and competitor.grade == -1:
-            return None
-
-        all_average_rankings = RankingService.get_all_average_rankings(event, current_only=current_only)
+    def get_competitor_average_ranking(competitor, event):
+        """Return the competitor's average ranking."""
+        all_average_rankings = RankingService.get_all_average_rankings(event)
         for entry in all_average_rankings:
             if entry['competitor_id'] == competitor.id:
                 return entry['rank']

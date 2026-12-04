@@ -78,7 +78,7 @@ def grouping_state(competition):
                 "scramble_round_ids": [item.competition_round_id for item in group.scramble_sets.all()],
                 "assignments": [
                     {"attendee_id": item.attendee_id, "round_id": item.round_id, "role": item.role,
-                     "station": item.station, **({"round_ids": item.scramble_round_ids} if item.role == Role.SCRAMBLER else {}),
+                     **({"round_ids": item.scramble_round_ids} if item.role == Role.SCRAMBLER else {}),
                      **({"did_not_run": item.did_not_run} if item.role == Role.SOLVER else {})}
                     for item in assignments
                 ],
@@ -247,7 +247,6 @@ def late_entry_placements(request, competition_id, entry_id):
         assignments = late_assignments(wave, entry, group, staffing)
         if assignments is None:
             continue
-        solver = next(item for item in assignments if item.role == Role.SOLVER and item.attendee_id == entry.attendee_id)
         occupied = set(group.assignments.values_list("attendee_id", flat=True)) if group else set()
         judges = [item.attendee_id for item in assignments if item.role == Role.JUDGE]
         judge = next((attendee_id for attendee_id in judges if attendee_id not in occupied), None)
@@ -256,7 +255,7 @@ def late_entry_placements(request, competition_id, entry_id):
             if late_assignments(wave, entry, group, staffing, attendee_id) is not None
         ] if judge is not None else []
         placements.append({
-            "group_id": group.pk if group else None, "group_number": number, "station": solver.station,
+            "group_id": group.pk if group else None, "group_number": number,
             "suggested_judges": judges, "judge_id": judge, "judge_ids": options,
         })
     return Response({"version": wave.schedule_version, "placements": placements})
@@ -278,7 +277,7 @@ def approve_entry(competition, data, *, rebalance=False):
     group = get_object_or_404(wave.groups, pk=group_id, status=GroupStatus.UPCOMING) if group_id is not None else None
     assignments = late_assignments(wave, entry, group, Staffing(wave), data.get("judge_id"))
     if assignments is None:
-        raise GroupingConflict("This placement no longer fits. Check station availability and staffing.")
+        raise GroupingConflict("This placement no longer fits. Check group capacity and staffing.")
     if group is None:
         number = (wave.groups.aggregate(last=Max("number"))["last"] or 0) + 1
         group = wave.groups.create(number=number)

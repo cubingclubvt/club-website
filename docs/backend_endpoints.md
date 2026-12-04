@@ -69,8 +69,7 @@ This document provides information about all the available endpoints the backend
                     {
                     "first_name": "Alan",
                     "last_name": "Coleman",
-                    "school_id": "Alan_Coleman_01",
-                    "grade": 12
+                    "school_id": "Alan_Coleman_01"
                     }
                 ]
             }
@@ -83,9 +82,9 @@ This document provides information about all the available endpoints the backend
         {
             "first_name": "Pedro",
             "last_name": "Lyons",
-            "school_id": "Pedro_Lyons_01"
-            "grade": 9,
+            "school_id": "Pedro_Lyons_01",
             "first_competition_date": "03/25/25",
+            "last_competition_date": "11/14/25",
             "num_competitions": 6,
             "total_solves": 155,
             "event_rankings": [
@@ -95,8 +94,6 @@ This document provides information about all the available endpoints the backend
                     "best_average": "18.33",
                     "single_ranking": 15,
                     "average_ranking": 4
-                    "current_single_ranking": 15,
-                    "current_average_ranking": null
                 }
             ]
         }
@@ -205,8 +202,7 @@ This document provides information about all the available endpoints the backend
         {
             "first_name":"John",
             "last_name": "Smith",
-            "school_id": "John_Smith_01",
-            "grade": 12
+            "school_id": "John_Smith_01"
         }
         ```
 

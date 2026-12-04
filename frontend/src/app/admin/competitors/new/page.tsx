@@ -10,22 +10,20 @@ const fields = [
     { name: "first_name", label: "First Name" },
     { name: "last_name", label: "Last Name" },
     { name: "school_id", label: "School ID" },
-    { name: "grade", label: "Grade" },
 ] as const;
 
 type Field = typeof fields[number]["name"];
 type FormErrors = Partial<Record<Field, string>>;
-type CreatedCompetitor = Omit<Record<Field, string>, "grade">;
 
 function SubmissionForm() {
     const secret = useSearchParams().get("secret");
     const [values, setValues] = useState<Record<Field, string>>({
-        first_name: "", last_name: "", school_id: "", grade: "",
+        first_name: "", last_name: "", school_id: "",
     });
     const [errors, setErrors] = useState<FormErrors>({});
     const [saveError, setSaveError] = useState("");
     const [saving, setSaving] = useState(false);
-    const [created, setCreated] = useState<CreatedCompetitor | null>(null);
+    const [created, setCreated] = useState<Record<Field, string> | null>(null);
 
     async function submit(event: FormEvent<HTMLFormElement>) {
         event.preventDefault();
@@ -34,8 +32,6 @@ function SubmissionForm() {
         if (!values.first_name.trim()) nextErrors.first_name = "Enter a first name.";
         if (!values.last_name.trim()) nextErrors.last_name = "Enter a last name.";
         if (!values.school_id.trim()) nextErrors.school_id = "Enter a school ID.";
-        if (!values.grade) nextErrors.grade = "Enter a grade.";
-        else if (!Number.isInteger(Number(values.grade))) nextErrors.grade = "Enter a whole number.";
         setErrors(nextErrors);
         setSaveError("");
         if (Object.keys(nextErrors).length) {
@@ -47,7 +43,7 @@ function SubmissionForm() {
         try {
             const path = secret === null ? "/competitions/competitor/create"
                 : `/competitions/competitor/create?secret=${encodeURIComponent(secret)}`;
-            const competitor: CreatedCompetitor = await apiBodyFetch(path, "POST", { ...values, grade: Number(values.grade) });
+            const competitor: Record<Field, string> = await apiBodyFetch(path, "POST", values);
             setCreated(competitor);
             window.scrollTo({ top: 0, behavior: "smooth" });
         } catch (failure) {
@@ -83,7 +79,7 @@ function SubmissionForm() {
                             return (
                                 <div key={name}>
                                     <label htmlFor={id} className="mb-2 block text-sm font-medium text-gray-700">{label}</label>
-                                    <input id={id} name={name} type={name === "grade" ? "number" : "text"} value={values[name]}
+                                    <input id={id} name={name} type="text" value={values[name]}
                                         required aria-invalid={error ? true : undefined} aria-describedby={error ? `${id}-error` : undefined}
                                         onChange={event => {
                                             const value = event.target.value;

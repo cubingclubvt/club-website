@@ -28,8 +28,7 @@ class Command(BaseCommand):
             competitors.append(Competitor.objects.create(
                 first_name=rand_first_name,
                 last_name=rand_last_name,
-                school_id= f"{rand_first_name}_{rand_last_name}_01",
-                grade=randint(9, 12)
+                school_id=f"{rand_first_name}_{rand_last_name}_01",
             ))
 
         # Create Competitions

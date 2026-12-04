@@ -87,7 +87,6 @@ export default function LoginForm({ loginSuccess }: LoginFormProps) {
             //     setFormData({
             //         firstName: '',
             //         lastName: '',
-            //         grade: '',
             //     });
             // }, 3000);
         }

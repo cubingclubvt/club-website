@@ -1,7 +1,8 @@
 "use client";
 
-import { useEffect, useId, useRef, useState, type MouseEvent } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { ApiError, apiFetch } from "@/lib/api";
+import { isDialogBackdrop } from "@/lib/dialogBackdrop";
 
 type ScrambleSet = {
     number: number;
@@ -30,12 +31,6 @@ function groupLabel({ number, group, group_label: customLabel }: ScrambleSet) {
     if (group === null) return customLabel || `Round only · ${number}`;
     const wave = group.wave_name ? `Wave ${group.wave_number} (${group.wave_name})` : `Wave ${group.wave_number}`;
     return `Group ${group.number} · ${wave}`;
-}
-
-function isBackdrop(event: MouseEvent<HTMLDialogElement>) {
-    if (event.target !== event.currentTarget) return false;
-    const { left, top, right, bottom } = event.currentTarget.getBoundingClientRect();
-    return event.clientX < left || event.clientX >= right || event.clientY < top || event.clientY >= bottom;
 }
 
 function ScramblesDialog({ roundPath, event, round, onClose }: Props & { onClose: () => void }) {
@@ -69,9 +64,9 @@ function ScramblesDialog({ roundPath, event, round, onClose }: Props & { onClose
     return (
         <dialog ref={dialog} aria-labelledby={titleId}
             onCancel={event => { event.preventDefault(); onClose(); }}
-            onPointerDown={event => { pressedBackdrop.current = isBackdrop(event); }}
+            onPointerDown={event => { pressedBackdrop.current = isDialogBackdrop(event); }}
             onClick={event => {
-                if (pressedBackdrop.current && isBackdrop(event)) onClose();
+                if (pressedBackdrop.current && isDialogBackdrop(event)) onClose();
                 pressedBackdrop.current = false;
             }}
             className="m-auto max-h-[88dvh] w-11/12 max-w-2xl overflow-y-auto rounded-md border border-slate-200 bg-white p-5 text-slate-900 shadow-xl backdrop:bg-black/65 sm:p-7">

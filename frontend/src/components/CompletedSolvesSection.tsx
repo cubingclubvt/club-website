@@ -44,6 +44,8 @@ export default function CompletedSolvesSection({ slug, event_rankings, initialSo
             }
         }
 
+        if (!event) return;
+
         if (isMounted.current) {
             fetchSolves();
         } else {
